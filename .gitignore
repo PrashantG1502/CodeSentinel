@@ -1,0 +1,198 @@
+# CodeSentinel .gitignore
+# Generated based on the project's free-tier-first, local-runner + online-API direction.
+# Since the stack is not yet selected, this file uses common patterns for modern web applications.
+# Update with stack-specific patterns once the technology is approved.
+
+# ===================================================================
+# Environment & Secrets
+# ===================================================================
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+*.pem
+*.key
+*.crt
+*.cert
+secrets/
+*.secrets
+
+# ===================================================================
+# Dependencies & Package Managers
+# ===================================================================
+# Node.js / npm / pnpm / yarn / bun
+node_modules/
+.pnp
+.pnp.js
+yarn.lock
+pnpm-lock.yaml
+bun.lockb
+
+# Python / pip / uv / poetry
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+pip-wheel-metadata/
+*.egg-info/
+dist/
+build/
+.eggs/
+poetry.lock
+uv.lock
+
+# Go
+vendor/
+go.sum
+
+# Rust
+Cargo.lock
+target/
+
+# Java / Maven / Gradle
+.gradle/
+build/
+*.jar
+*.war
+*.ear
+.mvn/
+
+# ===================================================================
+# Build Output & Generated Files
+# ===================================================================
+dist/
+build/
+*.min.js
+*.min.css
+*.map
+coverage/
+.nyc_output/
+*.lcov
+*.gcov
+
+# TypeScript / compiled output
+*.tsbuildinfo
+.eslintcache
+.stylelintcache
+
+# Next.js / React frameworks
+.next/
+.out/
+.vercel
+
+# Vite
+dist-ssr/
+.vite/
+
+# SvelteKit
+.svelte-kit/
+
+# ===================================================================
+# IDE & Editor Files
+# ===================================================================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+*.sublime-project
+*.sublime-workspace
+
+# OS-specific
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# ===================================================================
+# Logs & Runtime Data
+# ===================================================================
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+*.pid
+*.seed
+*.pid.lock
+
+# ===================================================================
+# Testing & Coverage
+# ===================================================================
+coverage/
+.nyc_output/
+*.lcov
+*.gcov
+test-results/
+*.trx
+*.xml
+
+# ===================================================================
+# Local Runner Artifacts (Option A direction)
+# ===================================================================
+runner/
+.runner/
+runner-data/
+runner-logs/
+*.runner.log
+
+# ===================================================================
+# Database & Data Files
+# ===================================================================
+*.sqlite
+*.sqlite3
+*.db
+*.mdb
+*.ldb
+data/
+*.jsonl
+*.ndjson
+
+# ===================================================================
+# Docker / Containers
+# ===================================================================
+docker-compose.override.yml
+.docker/
+docker-compose.local.yml
+
+# ===================================================================
+# CI / CD
+# ===================================================================
+.github/workflows/*.local.yml
+.gitlab-ci.local.yml
+
+# ===================================================================
+# Temporary & Cache Files
+# ===================================================================
+.tmp/
+temp/
+tmp/
+*.tmp
+*.temp
+.cache/
+.parcel-cache/
+.esbuild/
+.turbo/
+
+# ===================================================================
+# Documentation & Design
+# ===================================================================
+# Keep: docs/, README.md, AGENTS.md, .env.example
+# Ignore generated docs
+docs/api/
+docs/coverage/
+*.generated.md
+
+# ===================================================================
+# Do NOT ignore (keep these)
+# ===================================================================
+# !README.md
+# !AGENTS.md
+# !.gitignore
+# !.env.example
+# !docs/
+# !LICENSE
