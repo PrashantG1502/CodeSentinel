@@ -1,0 +1,50 @@
+{
+  "runner_id": "local-runner-01",
+  "commit_sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+  "job_status": "completed",
+  "test_outcome": "failed",
+  "summary": "Executed ruff and pytest against pinned commit a1b2c3d4; pytest reported 1 failure.",
+  "checks": [
+    {
+      "name": "ruff",
+      "outcome": "passed",
+      "duration_ms": 420,
+      "message": "No lint issues."
+    },
+    {
+      "name": "pytest",
+      "outcome": "failed",
+      "duration_ms": 1850,
+      "message": "1 failed, 14 passed"
+    }
+  ],
+  "findings": [
+    {
+      "rule_id": "pytest/assertion-failure",
+      "severity": "high",
+      "title": "Expired token check failed",
+      "message": "AssertionError: Expected 401 status code when token is expired, got 200.",
+      "file_path": "tests/test_auth.py",
+      "line": 28,
+      "column": 5,
+      "snippet": "assert response.status_code == 401",
+      "suggestion": "Reject expired timestamps before returning user claims.",
+      "category": "unit-test"
+    }
+  ],
+  "logs_excerpt": "1 failed, 14 passed in 1.85s",
+  "logs_truncated": false,
+  "metrics": {
+    "duration_ms": 2270,
+    "checks_total": 2,
+    "checks_passed": 1,
+    "checks_failed": 1,
+    "checks_error": 0,
+    "findings_count": 1
+  },
+  "error_code": null,
+  "error_message": null,
+  "started_at": "2026-12-14T18:00:03Z",
+  "completed_at": "2026-12-14T18:00:06Z",
+  "idempotency_key": "submit-550e8400-attempt-1"
+}

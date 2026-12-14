@@ -1,0 +1,61 @@
+{
+  "run_id": "660e8400-e29b-41d4-a716-446655440010",
+  "commit_sha": "f9e8d7c6b5a4938271605f4e3d2c1b0a9f8e7d6c",
+  "job_status": "completed",
+  "test_outcome": "passed",
+  "summary": "All functional tests passed, but static analysis detected 2 security/quality findings.",
+  "checks": [
+    {
+      "name": "pytest",
+      "outcome": "passed",
+      "duration_ms": 980,
+      "message": "12 passed"
+    },
+    {
+      "name": "bandit",
+      "outcome": "passed",
+      "duration_ms": 310,
+      "message": "Static scan completed with findings reported"
+    }
+  ],
+  "findings": [
+    {
+      "finding_id": "770e8400-e29b-41d4-a716-446655440002",
+      "rule_id": "bandit/B307",
+      "severity": "critical",
+      "title": "Use of eval() on untrusted input",
+      "message": "eval() executes arbitrary Python expressions and poses a code injection risk.",
+      "file_path": "src/parser/expr.py",
+      "line": 14,
+      "column": 12,
+      "snippet": "result = eval(user_expression)",
+      "suggestion": "Replace eval() with ast.literal_eval() or an explicit expression parser.",
+      "category": "security"
+    },
+    {
+      "finding_id": "770e8400-e29b-41d4-a716-446655440003",
+      "rule_id": "ruff/F401",
+      "severity": "low",
+      "title": "Unused import 'os'",
+      "message": "'os' imported but unused.",
+      "file_path": "src/parser/expr.py",
+      "line": 1,
+      "column": 8,
+      "snippet": "import os",
+      "suggestion": "Remove the unused import.",
+      "category": "style"
+    }
+  ],
+  "logs_excerpt": "12 passed in 0.98s",
+  "logs_truncated": false,
+  "metrics": {
+    "duration_ms": 1290,
+    "checks_total": 2,
+    "checks_passed": 2,
+    "checks_failed": 0,
+    "checks_error": 0,
+    "findings_count": 2
+  },
+  "started_at": "2026-12-14T18:05:00Z",
+  "completed_at": "2026-12-14T18:05:02Z"
+}
