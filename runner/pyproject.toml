@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codesentinel-runner"
+version = "0.1.0"
+description = "Isolated local execution runner for CodeSentinel (Option A)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "codesentinel-contracts",
+    "httpx>=0.27,<1.0",
+    "pydantic>=2.0,<3.0",
+    "pydantic-settings>=2.4,<3.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+codesentinel-runner = "codesentinel_runner.main:main"
+
+[tool.setuptools.packages.find]
+include = ["codesentinel_runner*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
