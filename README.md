@@ -111,14 +111,9 @@ Full detail with Mermaid diagrams: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## 📄 License
 
-**Not yet selected** — the team must choose a license. See note in [docs/DECISIONS.md](docs/DECISIONS.md) (Open Decisions).
-
----
-
-*Phase 0: Documentation before implementation. This README is the entry point — start here, then follow the links above.*
-
-## 📄 License
-
 **MIT License** — See the [LICENSE](LICENSE) file at the repository root for the full license text.
 
-*Copyright (c) 2026 [Copyright Holder].*",
+*Copyright (c) 2026 [Copyright Holder].*
+
+---
+*Phase 0: Documentation before implementation. This README is the entry point — start here, then follow the links above.*",
