@@ -1,18 +1,31 @@
-import { Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { AppShell } from './components/layout/AppShell.tsx';
+import { DashboardPage } from './pages/DashboardPage.tsx';
+import { RepositoriesPage } from './pages/RepositoriesPage.tsx';
+import { SettingsPage } from './pages/SettingsPage.tsx';
 
-function FoundationHome() {
-  return (
-    <main>
-      <h1>CodeSentinel</h1>
-      <p>Frontend foundation initialized. Screens and API integration pending next milestones.</p>
-    </main>
-  );
+function resolvePageTitle(pathname: string): string {
+  if (pathname.startsWith('/repositories')) {
+    return 'Repositories';
+  }
+  if (pathname.startsWith('/settings')) {
+    return 'Settings';
+  }
+  return 'Dashboard';
 }
 
 export function App() {
+  const location = useLocation();
+  const pageTitle = resolvePageTitle(location.pathname);
+
   return (
-    <Routes>
-      <Route path="/" element={<FoundationHome />} />
-    </Routes>
+    <AppShell pageTitle={pageTitle}>
+      <Routes>
+        <Route path="/" element={<DashboardPage />} />
+        <Route path="/repositories" element={<RepositoriesPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </AppShell>
   );
 }
