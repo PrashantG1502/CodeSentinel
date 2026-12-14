@@ -1,0 +1,13 @@
+{
+  "finding_id": "770e8400-e29b-41d4-a716-446655440002",
+  "rule_id": "bandit/B307",
+  "severity": "critical",
+  "title": "Use of eval() on untrusted input",
+  "message": "eval() executes arbitrary Python expressions and poses a code injection risk.",
+  "file_path": "src/parser/expr.py",
+  "line": 14,
+  "column": 12,
+  "snippet": "result = eval(user_expression)",
+  "suggestion": "Replace eval() with ast.literal_eval() or an explicit expression parser.",
+  "category": "security"
+}

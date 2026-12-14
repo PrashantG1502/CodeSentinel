@@ -1,0 +1,48 @@
+{
+  "run_id": "550e8400-e29b-41d4-a716-446655440000",
+  "commit_sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+  "job_status": "completed",
+  "test_outcome": "failed",
+  "summary": "Runner completed execution for commit a1b2c3d4; 1 of 2 checks failed.",
+  "checks": [
+    {
+      "name": "ruff",
+      "outcome": "passed",
+      "duration_ms": 420,
+      "message": "All lint checks passed."
+    },
+    {
+      "name": "pytest",
+      "outcome": "failed",
+      "duration_ms": 1850,
+      "message": "1 test failed in tests/test_auth.py::test_rejects_expired_token"
+    }
+  ],
+  "findings": [
+    {
+      "finding_id": "770e8400-e29b-41d4-a716-446655440001",
+      "rule_id": "pytest/assertion-failure",
+      "severity": "high",
+      "title": "Expired token check failed",
+      "message": "AssertionError: Expected 401 status code when token is expired, got 200.",
+      "file_path": "tests/test_auth.py",
+      "line": 28,
+      "column": 5,
+      "snippet": "assert response.status_code == 401",
+      "suggestion": "Verify token expiration validation in verify_session_token().",
+      "category": "unit-test"
+    }
+  ],
+  "logs_excerpt": "FAILED tests/test_auth.py::test_rejects_expired_token - AssertionError: assert 200 == 401",
+  "logs_truncated": false,
+  "metrics": {
+    "duration_ms": 2270,
+    "checks_total": 2,
+    "checks_passed": 1,
+    "checks_failed": 1,
+    "checks_error": 0,
+    "findings_count": 1
+  },
+  "started_at": "2026-12-14T18:00:03Z",
+  "completed_at": "2026-12-14T18:00:06Z"
+}
