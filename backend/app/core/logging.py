@@ -1,4 +1,4 @@
-"""Safe logging configuration with secret redaction."""
+"""Safe logging configuration with secret redaction and CRLF neutralization."""
 
 from __future__ import annotations
 
@@ -7,16 +7,26 @@ import re
 
 _BEARER_RE = re.compile(r"(Bearer\s+)[^\s,;\"']+", re.IGNORECASE)
 _URL_CREDS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^:\s/@]+:)[^@\s/]+(@)")
+_KEY_VALUE_SECRET_RE = re.compile(
+    r"(\b(?:token|access_token|client_secret|api_key|jwt_secret|session_secret)\s*[=:]\s*)[^\s&\"';]+",
+    re.IGNORECASE,
+)
+_KNOWN_TOKEN_RE = re.compile(
+    r"\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,}|gh[pous]_[A-Za-z0-9]{10,})\b"
+)
 
 
 def sanitize_log_text(text: str) -> str:
-    """Redact bearer tokens and URL passwords from log text."""
+    """Redact credentials/tokens and neutralize CRLF characters in log text."""
     redacted = _BEARER_RE.sub(r"\1[REDACTED]", text)
-    return _URL_CREDS_RE.sub(r"\1[REDACTED]\2", redacted)
+    redacted = _URL_CREDS_RE.sub(r"\1[REDACTED]\2", redacted)
+    redacted = _KEY_VALUE_SECRET_RE.sub(r"\1[REDACTED]", redacted)
+    redacted = _KNOWN_TOKEN_RE.sub("[REDACTED]", redacted)
+    return redacted.replace("\r", " ").replace("\n", " ")
 
 
 class SensitiveDataFilter(logging.Filter):
-    """Logging filter that strips secrets from formatted log records."""
+    """Logging filter that strips secrets and line breaks from formatted log records."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         message = record.getMessage()

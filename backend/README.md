@@ -25,6 +25,7 @@ python -m venv .venv
 # source .venv/bin/activate
 
 pip install -e ../contracts
+pip install --no-deps -e ../ai
 pip install -e ".[dev]"
 ```
 
@@ -54,10 +55,12 @@ alembic downgrade -1
 ```
 
 Schema tables created:
-- `users` (placeholder for post-demo OAuth identity)
-- `workspaces` (placeholder for future multi-tenant scoping)
-- `verification_runs` (pinned `commit_sha`, `job_status`, `test_outcome`, runner lease & timestamps)
+- `users` (user identity & OAuth provider subject)
+- `workspaces` (multi-tenant workspace scoping)
+- `verification_runs` (pinned `commit_sha`, `owner_user_id`, `job_status`, `test_outcome`, runner lease & timestamps)
 - `run_results` (structured `checks`, `findings`, `metrics`, bounded `logs_excerpt`, submission digest)
+- `findings` (normalized persistent findings separating `runner` verified facts from `ai` suggestions and triage status `open | accepted | dismissed | fixed`)
+- `run_ai_analyses` (persisted post-run AI summaries, `verified_facts`, and degraded/skipped status diagnostics)
 
 ---
 
@@ -77,10 +80,21 @@ Interactive OpenAPI docs: `http://localhost:3001/docs`
 
 ### Public / Frontend (Member 2) & AI (Member 4)
 - `GET /health` — Service & PostgreSQL readiness check (`200` when ready, `503` when DB unavailable)
+- `GET /api/v1/runs` — Paginated, filtered run list (`limit`, `offset`, `job_status`, `test_outcome`, `repo_url`, `commit_sha`, `workspace_id`) scoped to the caller
 - `POST /api/v1/runs` — Validate run request, pin `commit_sha`, create `queued` run (`201`, or `200` on idempotent replay)
 - `GET /api/v1/runs/{run_id}` — Retrieve `job_status`, `test_outcome`, runner & lifecycle timestamps
-- `GET /api/v1/runs/{run_id}/results` — Retrieve structured checks, findings, metrics, and bounded logs
+- `GET /api/v1/runs/{run_id}/results` — Retrieve structured checks, runner findings, metrics, and bounded logs
+- `GET /api/v1/runs/{run_id}/findings` — Retrieve persistent findings and triage status (`status`, `severity`, `include_ai`)
+- `GET /api/v1/runs/{run_id}/ai-analysis` — Retrieve grounded AI summary, separate `verified_facts`, and AI suggestions
 - `POST /api/v1/runs/{run_id}/cancel` — Cancel `queued`, `claimed`, or `running` run (`409` if already completed/failed/timed out)
+- `PATCH /api/v1/findings/{finding_id}` — Update finding triage status (`open | accepted | dismissed | fixed`) and resolution note
+
+### Authentication & OAuth (`/api/v1/auth`)
+- `GET /api/v1/auth/providers` — Reports `auth_required` and whether Google/GitHub OAuth credentials are configured
+- `GET /api/v1/auth/me` — Returns authenticated user profile via Bearer JWT or HttpOnly `cs_session` cookie
+- `POST /api/v1/auth/logout` — Clears session cookie
+- `GET /api/v1/auth/google` / `/callback` — Real Google OAuth 2.0 flow (`503 OAUTH_NOT_CONFIGURED` until `GOOGLE_CLIENT_ID` & `GOOGLE_CLIENT_SECRET` are set)
+- `GET /api/v1/auth/github` / `/callback` — Real GitHub OAuth flow (`503 OAUTH_NOT_CONFIGURED` until `GITHUB_CLIENT_ID` & `GITHUB_CLIENT_SECRET` are set)
 
 ### Runner-Only (Member 3, `Authorization: Bearer <RUNNER_AUTH_TOKEN>`)
 - `POST /api/v1/runner/claim` — Atomically claim next `queued` job via `FOR UPDATE SKIP LOCKED`
