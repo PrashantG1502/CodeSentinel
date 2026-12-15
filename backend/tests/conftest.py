@@ -24,6 +24,7 @@ from app.main import create_app
 
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
 RUNNER_TEST_TOKEN = "test-runner-secret-token-0123456789"
+JWT_TEST_SECRET = "test-jwt-signing-secret-0123456789abcdef"
 PG_CONNECT_TIMEOUT_SECONDS = 5
 
 
@@ -124,13 +125,20 @@ def clean_tables(test_db_context: dict[str, Any]) -> Generator[None, None, None]
         with engine.begin() as conn:
             conn.execute(
                 text(
-                    "TRUNCATE TABLE run_results, verification_runs, workspaces, users "
+                    "TRUNCATE TABLE run_ai_analyses, findings, run_results, verification_runs, workspaces, users "
                     "RESTART IDENTITY CASCADE"
                 )
             )
     else:
         with engine.begin() as conn:
-            for table in ("run_results", "verification_runs", "workspaces", "users"):
+            for table in (
+                "run_ai_analyses",
+                "findings",
+                "run_results",
+                "verification_runs",
+                "workspaces",
+                "users",
+            ):
                 conn.execute(text(f"DELETE FROM {table}"))
     yield
 
@@ -140,6 +148,17 @@ def _build_test_app(
     *,
     runner_auth_token: str = RUNNER_TEST_TOKEN,
     max_log_bytes: int = 65536,
+    auth_required: bool = False,
+    jwt_secret: str = JWT_TEST_SECRET,
+    ai_enabled: bool = True,
+    rate_limit_enabled: bool = True,
+    rate_limit_requests: int = 120,
+    rate_limit_window_seconds: int = 60,
+    stale_lease_sweep_enabled: bool = False,
+    google_client_id: str = "",
+    google_client_secret: str = "",
+    github_client_id: str = "",
+    github_client_secret: str = "",
 ):
     settings_db_url = (
         test_db_context["url"]
@@ -152,6 +171,17 @@ def _build_test_app(
         RUNNER_AUTH_TOKEN=runner_auth_token,
         RUNNER_LEASE_SECONDS=60,
         MAX_LOG_BYTES=max_log_bytes,
+        JWT_SECRET=jwt_secret,
+        AUTH_REQUIRED=auth_required,
+        AI_ENABLED=ai_enabled,
+        RATE_LIMIT_ENABLED=rate_limit_enabled,
+        RATE_LIMIT_REQUESTS=rate_limit_requests,
+        RATE_LIMIT_WINDOW_SECONDS=rate_limit_window_seconds,
+        STALE_LEASE_SWEEP_ENABLED=stale_lease_sweep_enabled,
+        GOOGLE_CLIENT_ID=google_client_id,
+        GOOGLE_CLIENT_SECRET=google_client_secret,
+        GITHUB_CLIENT_ID=github_client_id,
+        GITHUB_CLIENT_SECRET=github_client_secret,
         LOG_LEVEL="WARNING",
     )
     application = create_app(settings)
@@ -171,11 +201,33 @@ def app_factory(test_db_context: dict[str, Any], clean_tables: None):
         *,
         runner_auth_token: str = RUNNER_TEST_TOKEN,
         max_log_bytes: int = 65536,
+        auth_required: bool = False,
+        jwt_secret: str = JWT_TEST_SECRET,
+        ai_enabled: bool = True,
+        rate_limit_enabled: bool = True,
+        rate_limit_requests: int = 120,
+        rate_limit_window_seconds: int = 60,
+        stale_lease_sweep_enabled: bool = False,
+        google_client_id: str = "",
+        google_client_secret: str = "",
+        github_client_id: str = "",
+        github_client_secret: str = "",
     ):
         application = _build_test_app(
             test_db_context,
             runner_auth_token=runner_auth_token,
             max_log_bytes=max_log_bytes,
+            auth_required=auth_required,
+            jwt_secret=jwt_secret,
+            ai_enabled=ai_enabled,
+            rate_limit_enabled=rate_limit_enabled,
+            rate_limit_requests=rate_limit_requests,
+            rate_limit_window_seconds=rate_limit_window_seconds,
+            stale_lease_sweep_enabled=stale_lease_sweep_enabled,
+            google_client_id=google_client_id,
+            google_client_secret=google_client_secret,
+            github_client_id=github_client_id,
+            github_client_secret=github_client_secret,
         )
         created_apps.append(application)
         return application

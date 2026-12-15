@@ -13,13 +13,13 @@ from codesentinel_contracts import (
     RunnerResultSubmissionRequest,
     RunnerResultSubmissionResponse,
 )
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_app_settings, require_runner_auth
 from app.core.config import Settings
-from app.db.session import get_db
-from app.services import runner_service
+from app.db.session import ensure_session_factory, get_db
+from app.services import ai_service, runner_service
 
 router = APIRouter(
     prefix="/api/v1/runner",
@@ -36,7 +36,10 @@ def claim_run_endpoint(
 ) -> RunnerClaimResponse:
     """Atomically claim the next queued verification run."""
     return runner_service.claim_next_run(
-        db, payload, lease_seconds=settings.runner_lease_seconds
+        db,
+        payload,
+        lease_seconds=settings.runner_lease_seconds,
+        sweep_stale=settings.stale_lease_sweep_enabled,
     )
 
 
@@ -67,7 +70,9 @@ def heartbeat_endpoint(
 def submit_results_endpoint(
     run_id: UUID,
     payload: RunnerResultSubmissionRequest,
+    request: Request,
     response: Response,
+    background_tasks: BackgroundTasks,
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> RunnerResultSubmissionResponse:
@@ -80,4 +85,11 @@ def submit_results_endpoint(
     )
     if is_duplicate:
         response.status_code = status.HTTP_200_OK
+    elif settings.ai_enabled:
+        session_factory = ensure_session_factory(request)
+        background_tasks.add_task(
+            ai_service.analyze_run_in_background,
+            session_factory,
+            run_id,
+        )
     return result

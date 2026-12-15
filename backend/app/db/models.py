@@ -70,6 +70,7 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
     display_name: Mapped[str] = mapped_column(String(255), nullable=False)
     auth_provider: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    provider_subject: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime(), nullable=False, default=utc_now
     )
@@ -78,6 +79,7 @@ class User(Base):
     )
 
     workspaces: Mapped[list[Workspace]] = relationship(back_populates="owner")
+    runs: Mapped[list[VerificationRun]] = relationship(back_populates="owner")
 
 
 class Workspace(Base):
@@ -125,6 +127,12 @@ class VerificationRun(Base):
     # Logical reference to workspaces.id for future multi-tenant enforcement.
     workspace_id: Mapped[Optional[UUID]] = mapped_column(
         UUID_TYPE, nullable=True, index=True
+    )
+    owner_user_id: Mapped[Optional[UUID]] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
     repo_url: Mapped[str] = mapped_column(String(512), nullable=False)
     commit_sha: Mapped[str] = mapped_column(String(40), nullable=False)
@@ -181,11 +189,107 @@ class VerificationRun(Base):
         UTCDateTime(), nullable=False, default=utc_now, onupdate=utc_now
     )
 
+    owner: Mapped[Optional[User]] = relationship(back_populates="runs")
     result: Mapped[Optional[RunResult]] = relationship(
         back_populates="run",
         uselist=False,
         cascade="all, delete-orphan",
     )
+    finding_records: Mapped[list[FindingRecord]] = relationship(
+        back_populates="run",
+        cascade="all, delete-orphan",
+        order_by="FindingRecord.created_at.asc()",
+    )
+    ai_analysis: Mapped[Optional[RunAiAnalysis]] = relationship(
+        back_populates="run",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
+
+
+class FindingRecord(Base):
+    """Persistent normalized verification or AI-generated finding row."""
+
+    __tablename__ = "findings"
+    __table_args__ = (
+        Index("ix_findings_run_status", "run_id", "status"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        UUID_TYPE, primary_key=True, default=uuid4
+    )
+    run_id: Mapped[UUID] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("verification_runs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    rule_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    severity: Mapped[str] = mapped_column(String(32), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    message: Mapped[str] = mapped_column(String(2000), nullable=False)
+    file_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    line: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    column: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    snippet: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    suggestion: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    category: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="open")
+    source: Mapped[str] = mapped_column(String(32), nullable=False, default="runner")
+    is_ai_generated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    verified_fact: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    resolution_note: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    resolved_by_user_id: Mapped[Optional[UUID]] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    resolved_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime(), nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    run: Mapped[VerificationRun] = relationship(back_populates="finding_records")
+
+
+class RunAiAnalysis(Base):
+    """Persisted post-run AI analysis separating verified facts from AI suggestions."""
+
+    __tablename__ = "run_ai_analyses"
+
+    id: Mapped[UUID] = mapped_column(
+        UUID_TYPE, primary_key=True, default=uuid4
+    )
+    run_id: Mapped[UUID] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("verification_runs.id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
+    )
+    analysis_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    verified_facts: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB_TYPE, nullable=False, default=list
+    )
+    rejected_ungrounded_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+    diagnostic_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    run: Mapped[VerificationRun] = relationship(back_populates="ai_analysis")
 
 
 class RunResult(Base):

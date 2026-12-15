@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 from codesentinel_contracts.limits import MAX_LOG_EXCERPT_LENGTH
@@ -121,8 +121,91 @@ class Settings(BaseSettings):
         validation_alias="MAX_LOG_BYTES",
     )
     cors_origins: str = Field(
-        default="http://localhost:3000",
+        default="http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173",
         validation_alias="CORS_ORIGINS",
+    )
+
+    jwt_secret: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias="JWT_SECRET",
+    )
+    session_secret: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias="SESSION_SECRET",
+    )
+    jwt_algorithm: str = Field(
+        default="HS256",
+        validation_alias="JWT_ALGORITHM",
+    )
+    jwt_expire_minutes: int = Field(
+        default=1440,
+        ge=5,
+        le=43200,
+        validation_alias="JWT_EXPIRE_MINUTES",
+    )
+    session_cookie_name: str = Field(
+        default="cs_session",
+        validation_alias="SESSION_COOKIE_NAME",
+    )
+    auth_required: Optional[bool] = Field(
+        default=None,
+        validation_alias="AUTH_REQUIRED",
+    )
+
+    google_client_id: str = Field(
+        default="",
+        validation_alias="GOOGLE_CLIENT_ID",
+    )
+    google_client_secret: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias="GOOGLE_CLIENT_SECRET",
+    )
+    github_client_id: str = Field(
+        default="",
+        validation_alias="GITHUB_CLIENT_ID",
+    )
+    github_client_secret: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias="GITHUB_CLIENT_SECRET",
+    )
+    oauth_redirect_base_url: str = Field(
+        default="http://localhost:3001",
+        validation_alias="OAUTH_REDIRECT_BASE_URL",
+    )
+    frontend_base_url: str = Field(
+        default="http://localhost:3000",
+        validation_alias="FRONTEND_BASE_URL",
+    )
+
+    ai_enabled: bool = Field(
+        default=True,
+        validation_alias="AI_ENABLED",
+    )
+    rate_limit_enabled: bool = Field(
+        default=True,
+        validation_alias="RATE_LIMIT_ENABLED",
+    )
+    rate_limit_requests: int = Field(
+        default=120,
+        ge=1,
+        le=100000,
+        validation_alias="RATE_LIMIT_REQUESTS",
+    )
+    rate_limit_window_seconds: int = Field(
+        default=60,
+        ge=1,
+        le=3600,
+        validation_alias="RATE_LIMIT_WINDOW_SECONDS",
+    )
+    stale_lease_sweep_enabled: bool = Field(
+        default=True,
+        validation_alias="STALE_LEASE_SWEEP_ENABLED",
+    )
+    stale_lease_sweep_interval_seconds: int = Field(
+        default=15,
+        ge=1,
+        le=3600,
+        validation_alias="STALE_LEASE_SWEEP_INTERVAL_SECONDS",
     )
 
     def get_normalized_database_url(self) -> str:
@@ -133,6 +216,20 @@ class Settings(BaseSettings):
     def cors_origins_list(self) -> list[str]:
         """Parse comma-separated CORS origins into a clean list."""
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def effective_auth_required(self) -> bool:
+        """Whether user authentication is mandatory for protected user endpoints."""
+        if self.auth_required is not None:
+            return self.auth_required
+        return self.environment == "production"
+
+    def get_signing_secret(self) -> str:
+        """Return the configured JWT or session signing secret without exposing it."""
+        jwt_val = self.jwt_secret.get_secret_value().strip()
+        if jwt_val:
+            return jwt_val
+        return self.session_secret.get_secret_value().strip()
 
 
 @lru_cache(maxsize=1)

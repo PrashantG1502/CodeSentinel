@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Optional
 from uuid import UUID, uuid4
 
@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import ConflictError
 from app.db.models import RunResult, VerificationRun, utc_now
+from app.services import findings_service
 from app.services.runs_service import compute_payload_digest, get_run_or_404
 
 
@@ -50,10 +51,58 @@ def _validate_runner_ownership(run: VerificationRun, runner_id: str) -> None:
         )
 
 
+def sweep_stale_leases(
+    db: Session,
+    *,
+    now: Optional[datetime] = None,
+) -> list[UUID]:
+    """Transition active runs with expired runner leases safely to timed_out."""
+    cutoff = now or utc_now()
+    stale_runs = (
+        db.execute(
+            select(VerificationRun)
+            .where(
+                VerificationRun.job_status.in_(
+                    [JobStatus.CLAIMED.value, JobStatus.RUNNING.value]
+                ),
+                VerificationRun.lease_expires_at.is_not(None),
+                VerificationRun.lease_expires_at < cutoff,
+                VerificationRun.cancel_requested.is_(False),
+            )
+            .with_for_update(skip_locked=True)
+        )
+        .scalars()
+        .all()
+    )
+    if not stale_runs:
+        return []
+
+    swept_ids: list[UUID] = []
+    for run in stale_runs:
+        run.job_status = JobStatus.TIMED_OUT.value
+        run.test_outcome = TestOutcome.ERROR.value
+        run.error_code = "LEASE_EXPIRED"
+        run.error_message = "Runner lease expired before verification results were submitted."
+        run.completed_at = cutoff
+        run.lease_expires_at = None
+        run.updated_at = cutoff
+        swept_ids.append(run.id)
+
+    db.commit()
+    return swept_ids
+
+
 def claim_next_run(
-    db: Session, payload: RunnerClaimRequest, lease_seconds: int
+    db: Session,
+    payload: RunnerClaimRequest,
+    lease_seconds: int,
+    *,
+    sweep_stale: bool = False,
 ) -> RunnerClaimResponse:
     """Atomically claim the oldest queued run using FOR UPDATE SKIP LOCKED."""
+    if sweep_stale:
+        sweep_stale_leases(db)
+
     stmt = (
         select(VerificationRun)
         .where(VerificationRun.job_status == JobStatus.QUEUED.value)
@@ -268,6 +317,13 @@ def submit_results(
     run.completed_at = payload.completed_at
     run.lease_expires_at = None
     run.updated_at = now
+
+    findings_service.persist_runner_findings(
+        db,
+        run_id=run.id,
+        findings=serialized_findings,
+        now=now,
+    )
 
     db.commit()
     db.refresh(result_row)
