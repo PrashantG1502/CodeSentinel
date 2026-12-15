@@ -22,7 +22,7 @@ from app.core.security import (
     sign_oauth_state,
     verify_oauth_state,
 )
-from tests.conftest import JWT_TEST_SECRET
+from backend.tests.conftest import JWT_TEST_SECRET
 
 
 def _b64(data: bytes) -> str:

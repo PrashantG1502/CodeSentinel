@@ -25,7 +25,7 @@ from app.core.security import create_access_token
 from app.db.models import FindingRecord, RunAiAnalysis, RunResult, User, VerificationRun, Workspace
 from app.db.session import build_session_factory
 from app.services import ai_service, runner_service
-from tests.conftest import BACKEND_ROOT, JWT_TEST_SECRET
+from backend.tests.conftest import BACKEND_ROOT, JWT_TEST_SECRET
 
 
 def _utc_iso(dt: datetime | None = None) -> str:

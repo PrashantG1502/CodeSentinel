@@ -27,7 +27,7 @@ from app.core.config import Settings
 from app.db.models import RunResult, User, VerificationRun, Workspace
 from app.main import create_app
 from app.services import runner_service
-from tests.conftest import BACKEND_ROOT, RUNNER_TEST_TOKEN
+from backend.tests.conftest import BACKEND_ROOT, RUNNER_TEST_TOKEN
 
 
 def test_alembic_offline_sql_generates_postgres_schema_and_indexes(capsys) -> None:
