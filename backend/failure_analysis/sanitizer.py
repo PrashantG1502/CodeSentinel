@@ -17,7 +17,7 @@ _SENSITIVE_KEY_NAME = (
     r"PRIVATE_KEY|PASSWORD|PASSWD|SECRET))"
 )
 
-_SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+_HIGH_CONFIDENCE_SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Multiline and truncated PEM private key blocks.
     (
         re.compile(
@@ -64,6 +64,12 @@ _SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
         r"\1[REDACTED]",
     ),
     (re.compile(r"\b(?:Bearer|Basic)\s+[0-9A-Za-z._+/=-]{16,}"), "[REDACTED]"),
+)
+
+# Generic key-assignment heuristics for logs and prose; kept separate from
+# _HIGH_CONFIDENCE_SECRET_REPLACEMENTS so ordinary code identifiers in diffs
+# (e.g. `password = expected` or `password: str`) are not misclassified.
+_ASSIGNMENT_SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Quoted, unclosed-quoted, and unquoted env / config secret assignments.
     (
         re.compile(
@@ -103,6 +109,11 @@ _SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
 )
 
+_SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    *_HIGH_CONFIDENCE_SECRET_REPLACEMENTS,
+    *_ASSIGNMENT_SECRET_REPLACEMENTS,
+)
+
 
 @dataclass(frozen=True)
 class ContextBounds:
@@ -133,6 +144,202 @@ class BoundedContext:
     run_id: str | None
     truncated_fields: list[str]
     secrets_redacted: bool
+
+
+_PATCH_SENSITIVE_KEY_NAME = (
+    r"(?:GEMINI_API_KEY|GOOGLE_CLIENT_SECRET|GITHUB_CLIENT_SECRET|"
+    r"SESSION_SECRET|JWT_SECRET|API_SIGNING_KEY|RUNNER_DISPATCH_TOKEN|"
+    r"RUNNER_CALLBACK_SECRET|DATABASE_URL|REDIS_URL|SENTRY_DSN|POSTHOG_KEY|"
+    r"AWS_SECRET_ACCESS_KEY|PRIVATE_KEY|X[-_]API[-_]KEY|X[-_]AUTH[-_]TOKEN|"
+    r"[A-Za-z0-9_]*(?:API[-_]?KEY|CLIENT[-_]?SECRET|AUTH[-_]?TOKEN|"
+    r"ACCESS[-_]?TOKEN|PRIVATE[-_]?KEY|PASSWORD|PASSWD|SECRET))"
+)
+
+_QUOTED_CREDENTIAL_ASSIGNMENT_RE = re.compile(
+    rf"""(?i)(?:^|[\s{{,(\["'+.-])(?P<key>{_PATCH_SENSITIVE_KEY_NAME})['"]?"""
+    r"""(?:\??\s*:\s*[A-Za-z0-9_\[\]| .]+)?"""
+    r"""\s*(?P<op>(?<![=!<>])=(?!=)|:)\s*"""
+    r"""(?:"""
+    r"""(?P<prefix>[br]{1,2})?(?P<quote>['"])(?P<val>(?:\\.|(?!(?P=quote)|[\r\n]).)*)(?P=quote)"""
+    r"""|"""
+    r"""(?P<bt>`)(?P<bt_val>(?:\\.|[^`\r\n])*)(?P=bt)"""
+    r""")"""
+)
+
+_UNQUOTED_CREDENTIAL_ASSIGNMENT_RE = re.compile(
+    rf"""(?i)(?:^|[\s{{,(\[+.-])(?P<key>{_PATCH_SENSITIVE_KEY_NAME})"""
+    r"""(?:\??\s*:\s*[A-Za-z0-9_\[\]| .]+)?"""
+    r"""\s*(?P<op>(?<![=!<>])=(?!=)|:)[ \t]*"""
+    r"""(?P<rhs>[^\r\n,;}\]]+)"""
+)
+
+_NON_SECRET_UNQUOTED_LITERALS = frozenset(
+    {
+        "none",
+        "null",
+        "nil",
+        "undefined",
+        "true",
+        "false",
+        "pass",
+        "str",
+        "int",
+        "float",
+        "bool",
+        "bytes",
+        "bytearray",
+        "object",
+        "any",
+        "string",
+        "number",
+        "boolean",
+        "unknown",
+        "never",
+        "optional",
+        "union",
+        "literal",
+    }
+)
+
+_PLACEHOLDER_VALUE_RE = re.compile(
+    r"^(?:"
+    r"\[?redacted\]?|<[^>]+>|"
+    r"(?:your|replace|changeme|change[-_]me|placeholder|example|dummy|fake)[-_ ].*|"
+    r".*[-_](?:here|placeholder|example|dummy)$|"
+    r"changeme|placeholder|example|dummy|[*x._-]{4,}|"
+    r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})|"
+    r"\{\{[^}]+\}\}"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+# Conservative lowercase snake_case code-reference / test-fixture identifiers
+# (no digits or punctuation) that should not be flagged when quoted in patches,
+# e.g. "expected_password", "configured_api_key", "test_password_fixture".
+_QUOTED_CODE_REFERENCE_RE = re.compile(
+    r"^(?:"
+    r"(?:expected|configured|default|mock|stub|sample)_[a-z]+(?:_[a-z]+)*|"
+    r"[a-z]+(?:_[a-z]+)*_(?:fixture|mock|stub|ref|reference|field|attr)"
+    r")$"
+)
+
+
+def _is_placeholder_or_nonsecret(value: str) -> bool:
+    cleaned = value.strip()
+    if not cleaned:
+        return True
+    if cleaned.lower() in _NON_SECRET_UNQUOTED_LITERALS:
+        return True
+    if _PLACEHOLDER_VALUE_RE.match(cleaned):
+        return True
+    return False
+
+
+def _is_likely_literal_secret(value: str, *, is_template_literal: bool = False) -> bool:
+    cleaned = value.strip()
+    if is_template_literal and "${" in cleaned:
+        return False
+    if _is_placeholder_or_nonsecret(cleaned) or len(cleaned) < 6:
+        return False
+    if _QUOTED_CODE_REFERENCE_RE.match(cleaned):
+        return False
+    return True
+
+
+def _is_likely_unquoted_credential_literal(key: str, op: str, rhs: str) -> bool:
+    """Return True if an unquoted RHS looks like a hardcoded credential rather than code."""
+    token = rhs.split("#", 1)[0].split("//", 1)[0].strip().rstrip(")").strip()
+    if not token:
+        return False
+    # Code expressions (env lookups, attributes, calls, operators, quotes, templates) are not literals.
+    if any(ch in token for ch in (".", "[", "]", "(", ")", " ", "\t", '"', "'", "`", "|", "&", "?", "{", "}")):
+        return False
+    if _is_placeholder_or_nonsecret(token) or len(token) < 6:
+        return False
+    # Long hex strings are credential-like even without punctuation.
+    if re.fullmatch(r"[0-9a-fA-F]{16,}", token):
+        return True
+    # Snake-case variables (`expected_password`, `expected_password_v2`, `_internal_password`)
+    # and SCREAMING_SNAKE constants (`OAUTH2_CLIENT_KEY`) are legitimate code references.
+    if (
+        re.fullmatch(r"_[a-z0-9_]+", token)
+        or re.fullmatch(r"[a-z]+(?:_[a-z0-9]+)+", token)
+        or re.fullmatch(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+", token)
+    ):
+        return False
+    # In type annotations (`key: Type`), PascalCase identifiers (`Base64Str`, `SecretStrV2`) are types.
+    if op == ":" and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token):
+        return False
+    # CamelCase identifiers with optional short trailing version/numeric suffix
+    # (e.g. `expectedPassword`, `expectedPassword2`, `someVeryLongIdentifierWithDigits123`)
+    # and pure lowercase variable names are code references rather than hardcoded credentials.
+    if re.fullmatch(r"[a-z]{2,}(?:[A-Z][a-z]+)+[0-9]{0,3}", token) or re.fullmatch(
+        r"[a-z]+", token
+    ):
+        return False
+    # PascalCase class/version/encoding type references assigned to lowercase code keys
+    # (e.g. `Base64Str`, `SecretStrV2`) are legitimate code symbols, not literal secrets.
+    if op == "=" and key != key.upper() and (
+        re.fullmatch(r"(?:[A-Z][a-z]+)+(?:V[0-9]{1,2})?", token)
+        or re.fullmatch(
+            r"(?:[A-Z][a-z]+)*(?:8|16|32|64|128|256|512)(?:[A-Z][a-z]+)+",
+            token,
+        )
+    ):
+        return False
+    # Uppercase env/config keys assigned unquoted literal tokens (`PASSWORD=SecretPassword`,
+    # `PASSWORD=MyHardcodedPass123`) indicate hardcoded env values rather than code variables.
+    if op == "=" and key == key.upper() and re.fullmatch(r"[A-Z][A-Za-z0-9]*", token):
+        return True
+    has_letter = any(ch.isalpha() for ch in token)
+    has_digit = any(ch.isdigit() for ch in token)
+    has_secret_punct = any(ch in token for ch in ("-", "/", "+", "=", "!", "@", "$", "%", "^", "*"))
+    if has_secret_punct and len(token) >= 8:
+        return True
+    return op == "=" and has_letter and has_digit
+
+
+def _has_hardcoded_credential_assignment(text: str) -> bool:
+    for line in text.splitlines():
+        if line.startswith(("diff --git", "--- ", "+++ ", "@@")):
+            continue
+        for match in _QUOTED_CREDENTIAL_ASSIGNMENT_RE.finditer(line):
+            is_template = match.group("bt") is not None
+            raw_val = match.group("bt_val") if is_template else match.group("val")
+            if raw_val is not None and _is_likely_literal_secret(
+                raw_val, is_template_literal=is_template
+            ):
+                return True
+        for match in _UNQUOTED_CREDENTIAL_ASSIGNMENT_RE.finditer(line):
+            if _is_likely_unquoted_credential_literal(
+                match.group("key"), match.group("op"), match.group("rhs")
+            ):
+                return True
+    return False
+
+
+def contains_high_confidence_secret(
+    text: str, extra_secrets: Sequence[str] = ()
+) -> bool:
+    """Return True if text contains known secrets, tokens, private keys, or credential URLs."""
+    if not text:
+        return False
+
+    for secret in extra_secrets:
+        if secret and len(secret) >= 6 and secret in text:
+            return True
+
+    return any(pattern.search(text) is not None for pattern, _ in _HIGH_CONFIDENCE_SECRET_REPLACEMENTS)
+
+
+def contains_patch_secret(text: str, extra_secrets: Sequence[str] = ()) -> bool:
+    """Return True if a proposed patch contains high-confidence secrets or hardcoded credentials."""
+    if not text:
+        return False
+    return contains_high_confidence_secret(text, extra_secrets) or _has_hardcoded_credential_assignment(
+        text
+    )
 
 
 def redact_secrets(text: str, extra_secrets: Sequence[str] = ()) -> tuple[str, bool]:

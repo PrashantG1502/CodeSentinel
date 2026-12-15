@@ -44,7 +44,7 @@ from backend.failure_analysis.client import (
 from backend.failure_analysis.config import DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS
 from backend.failure_analysis.prompting import SYSTEM_INSTRUCTION, build_user_prompt
 from backend.failure_analysis.sanitizer import bound_text, prepare_bounded_context, redact_secrets
-from backend.failure_analysis.service import UNVERIFIED_LIMITATION
+from backend.failure_analysis.service import NO_EVIDENCE_LIMITATION, UNVERIFIED_LIMITATION
 
 
 class _FakeHTTPResponse:
@@ -881,6 +881,702 @@ class TestFailureAnalysisService(unittest.TestCase):
         self.assertEqual(resp.meta.truncated_fields, ["logs"])
         self.assertTrue(any("truncated fields: logs" in item for item in resp.limitations))
         self.assertTrue(any("redacted before analysis" in item for item in resp.limitations))
+
+    def test_prompt_metadata_reports_secrets_redacted_flag_safely(self) -> None:
+        raw_secret = "AIzaSecretPromptFlagKey1234567890"
+        req_redacted = FailureAnalysisRequest(
+            test_name="test_redacted_flag",
+            logs=f"Connection failed with GEMINI_API_KEY={raw_secret}",
+        )
+        ctx_redacted = prepare_bounded_context(req_redacted, extra_secrets=(raw_secret,))
+        prompt_redacted = build_user_prompt(ctx_redacted)
+        self.assertTrue(ctx_redacted.secrets_redacted)
+        self.assertIn("secrets_redacted: true", prompt_redacted)
+        self.assertIn("[REDACTED]", prompt_redacted)
+        self.assertNotIn(raw_secret, prompt_redacted)
+
+        req_clean = FailureAnalysisRequest(
+            test_name="test_clean_flag",
+            logs="AssertionError: expected 200, got 500",
+        )
+        ctx_clean = prepare_bounded_context(req_clean)
+        prompt_clean = build_user_prompt(ctx_clean)
+        self.assertFalse(ctx_clean.secrets_redacted)
+        self.assertIn("secrets_redacted: false", prompt_clean)
+
+    def test_system_instruction_includes_p0_root_cause_and_evidence_rules(self) -> None:
+        self.assertIn("`secrets_redacted`", SYSTEM_INSTRUCTION)
+        self.assertIn("[REDACTED]", SYSTEM_INSTRUCTION)
+        self.assertIn("NOT necessarily a literal value", SYSTEM_INSTRUCTION)
+        self.assertIn("NEVER diagnose `[REDACTED]` itself", SYSTEM_INSTRUCTION)
+        self.assertIn("cascading symptoms", SYSTEM_INSTRUCTION)
+        self.assertIn("earliest failure", SYSTEM_INSTRUCTION)
+        self.assertIn("do NOT assume the earliest displayed message is always the root cause", SYSTEM_INSTRUCTION)
+        self.assertIn("contradictory signals", SYSTEM_INSTRUCTION)
+        self.assertIn("NEVER treat omitted or truncated data as evidence", SYSTEM_INSTRUCTION)
+        self.assertIn("`truncated_fields`", SYSTEM_INSTRUCTION)
+
+    def test_empty_evidence_caps_high_and_medium_confidence_without_fabrication(self) -> None:
+        for reported_confidence in ("high", "medium", "low"):
+            with self.subTest(reported_confidence=reported_confidence):
+                payload = json.loads(_sample_valid_model_json())
+                payload["observed_evidence"] = []
+                payload["confidence"] = reported_confidence
+                resp = FailureAnalysisService(
+                    config=self.valid_config,
+                    client=_MockModelClient(response_text=json.dumps(payload)),
+                ).analyze(self.valid_payload)
+
+                self.assertEqual(resp.status, "ok")
+                self.assertEqual(resp.confidence, "low")
+                self.assertEqual(resp.observed_evidence, [])
+                self.assertIn(NO_EVIDENCE_LIMITATION, resp.limitations)
+                self.assertIn(UNVERIFIED_LIMITATION, resp.limitations)
+
+    def test_valid_evidence_backed_response_remains_unchanged(self) -> None:
+        resp = FailureAnalysisService(
+            config=self.valid_config,
+            client=_MockModelClient(response_text=_sample_valid_model_json()),
+        ).analyze(self.valid_payload)
+
+        self.assertEqual(resp.status, "ok")
+        self.assertEqual(resp.confidence, "medium")
+        self.assertEqual(len(resp.observed_evidence), 2)
+        self.assertNotIn(NO_EVIDENCE_LIMITATION, resp.limitations)
+        self.assertFalse(
+            any("not directly observed in the supplied failure context" in item for item in resp.limitations)
+        )
+
+    def test_unsupported_target_file_adds_limitation_without_rejecting_fix(self) -> None:
+        payload = json.loads(_sample_valid_model_json())
+        payload["suggested_fix"] = {
+            "explanation": "Update unseen helper module.",
+            "patch_diff": (
+                "--- a/src/unseen_helper.py\n"
+                "+++ b/src/unseen_helper.py\n"
+                "@@ -1 +1 @@\n"
+                "-x = 1\n"
+                "+x = 2\n"
+            ),
+            "target_files": ["src/unseen_helper.py"],
+        }
+        resp = FailureAnalysisService(
+            config=self.valid_config,
+            client=_MockModelClient(response_text=json.dumps(payload)),
+        ).analyze(self.valid_payload)
+
+        self.assertEqual(resp.status, "ok")
+        self.assertIsNotNone(resp.suggested_fix)
+        assert resp.suggested_fix is not None
+        self.assertEqual(resp.suggested_fix.target_files, ["src/unseen_helper.py"])
+        warning_items = [
+            item
+            for item in resp.limitations
+            if "not directly observed in the supplied failure context" in item
+        ]
+        self.assertEqual(len(warning_items), 1)
+        self.assertIn("src/unseen_helper.py", warning_items[0])
+        self.assertIn("verify repository paths", warning_items[0])
+
+    def test_target_file_observed_in_container_or_windows_logs_does_not_warn(self) -> None:
+        request_payload = {
+            "test_name": "pytest",
+            "failure_message": "AssertionError",
+            "logs": (
+                'File "/workspace/src/pricing.py", line 12, in calculate_total\n'
+                r"FAILED tests\test_auth.py::test_token_expiry"
+            ),
+            "file_path": None,
+        }
+        model_payload = json.loads(_sample_valid_model_json())
+        model_payload["suggested_fix"] = {
+            "explanation": "Update pricing and auth test.",
+            "patch_diff": None,
+            "target_files": ["src/pricing.py", "tests/test_auth.py"],
+        }
+        resp = FailureAnalysisService(
+            config=self.valid_config,
+            client=_MockModelClient(response_text=json.dumps(model_payload)),
+        ).analyze(request_payload)
+
+        self.assertEqual(resp.status, "ok")
+        self.assertFalse(
+            any("not directly observed in the supplied failure context" in item for item in resp.limitations)
+        )
+
+    def test_partial_filename_match_does_not_suppress_unsupported_target_warning(self) -> None:
+        request_payload = {
+            "test_name": "pytest",
+            "failure_message": "Error in src/extra.py",
+            "file_path": "src/pricing.py",
+        }
+        model_payload = json.loads(_sample_valid_model_json())
+        model_payload["suggested_fix"] = {
+            "explanation": "Edit partial names.",
+            "patch_diff": None,
+            "target_files": ["a.py", "pricing.py"],
+        }
+        resp = FailureAnalysisService(
+            config=self.valid_config,
+            client=_MockModelClient(response_text=json.dumps(model_payload)),
+        ).analyze(request_payload)
+
+        warning_items = [
+            item
+            for item in resp.limitations
+            if "not directly observed in the supplied failure context" in item
+        ]
+        self.assertEqual(len(warning_items), 1)
+        self.assertIn("a.py", warning_items[0])
+        self.assertIn("pricing.py", warning_items[0])
+
+    def test_patch_derived_path_triggers_unsupported_target_warning_when_target_files_empty(
+        self,
+    ) -> None:
+        patch = (
+            "--- a/src/unseen_helper.py\n"
+            "+++ b/src/unseen_helper.py\n"
+            "@@ -1 +1 @@\n"
+            "-x = 1\n"
+            "+x = 2"
+        )
+        model_payload = json.loads(_sample_valid_model_json())
+        model_payload["suggested_fix"] = {
+            "explanation": "Update unseen helper implementation.",
+            "patch_diff": patch,
+            "target_files": [],
+        }
+        resp = FailureAnalysisService(
+            config=self.valid_config,
+            client=_MockModelClient(response_text=json.dumps(model_payload)),
+        ).analyze(self.valid_payload)
+
+        self.assertEqual(resp.status, "ok")
+        self.assertIsNotNone(resp.suggested_fix)
+        assert resp.suggested_fix is not None
+        self.assertEqual(resp.suggested_fix.target_files, [])
+        self.assertEqual(resp.suggested_fix.patch_diff, patch)
+        warning_items = [
+            item
+            for item in resp.limitations
+            if "not directly observed in the supplied failure context" in item
+        ]
+        self.assertEqual(len(warning_items), 1)
+        self.assertIn("src/unseen_helper.py", warning_items[0])
+
+    def test_mixed_observed_and_unsupported_target_files_only_flags_unsupported(
+        self,
+    ) -> None:
+        request_payload = {
+            "test_name": "tests/test_pricing.py::test_discount_total",
+            "failure_message": "AssertionError: 800 != 80.0",
+            "logs": (
+                "FAILED tests/test_pricing.py::test_discount_total\n"
+                'File "src/pricing.py", line 2, in calculate_total\n'
+                "AssertionError: 800 != 80.0"
+            ),
+            "file_path": None,
+        }
+        model_payload = json.loads(_sample_valid_model_json())
+        model_payload["suggested_fix"] = {
+            "explanation": "Update pricing calculation and unseen helper.",
+            "patch_diff": None,
+            "target_files": ["src/pricing.py", "src/unseen_helper.py"],
+        }
+        resp = FailureAnalysisService(
+            config=self.valid_config,
+            client=_MockModelClient(response_text=json.dumps(model_payload)),
+        ).analyze(request_payload)
+
+        self.assertEqual(resp.status, "ok")
+        self.assertIsNotNone(resp.suggested_fix)
+        assert resp.suggested_fix is not None
+        self.assertEqual(
+            resp.suggested_fix.target_files,
+            ["src/pricing.py", "src/unseen_helper.py"],
+        )
+        warning_items = [
+            item
+            for item in resp.limitations
+            if "not directly observed in the supplied failure context" in item
+        ]
+        self.assertEqual(len(warning_items), 1)
+        self.assertIn("src/unseen_helper.py", warning_items[0])
+        self.assertNotIn("src/pricing.py", warning_items[0])
+
+    def _analyze_patch_diff(self, patch_diff: str) -> Any:
+        payload = json.loads(_sample_valid_model_json())
+        payload["suggested_fix"]["patch_diff"] = patch_diff
+        return FailureAnalysisService(
+            config=self.valid_config,
+            client=_MockModelClient(response_text=json.dumps(payload)),
+        ).analyze(self.valid_payload)
+
+    def test_rejects_malformed_hunk_headers_and_bypass_attempts(self) -> None:
+        malformed_diffs = {
+            "malformed_hunk_header_with_unsafe_headers": (
+                "--- a/src/pricing.py\n"
+                "+++ b/src/pricing.py\n"
+                "@@ malformed\n"
+                "--- /etc/passwd\n"
+                "+++ /etc/passwd\n"
+            ),
+            "bare_at_at_header_with_unsafe_headers": (
+                "--- a/src/pricing.py\n"
+                "+++ b/src/pricing.py\n"
+                "@@\n"
+                "--- a/../../.env\n"
+                "+++ b/../../.env\n"
+            ),
+            "inflated_hunk_counts_with_unsafe_headers": (
+                "--- a/src/pricing.py\n"
+                "+++ b/src/pricing.py\n"
+                "@@ -1,50 +1,50 @@\n"
+                "-x = 1\n"
+                "+x = 2\n"
+                "--- a/../../.env\n"
+                "+++ b/../../.env\n"
+            ),
+            "unexpected_unprefixed_line_inside_hunk": (
+                "--- a/src/pricing.py\n"
+                "+++ b/src/pricing.py\n"
+                "@@ -1,2 +1,2 @@\n"
+                "-x = 1\n"
+                "unprefixed line\n"
+                "+x = 2\n"
+            ),
+            "truncated_hunk_at_eof": (
+                "--- a/src/pricing.py\n"
+                "+++ b/src/pricing.py\n"
+                "@@ -1,2 +1,2 @@\n"
+                " context\n"
+                "-x = 1\n"
+            ),
+            "truncated_hunk_before_next_header": (
+                "--- a/src/pricing.py\n"
+                "+++ b/src/pricing.py\n"
+                "@@ -1,2 +1,2 @@\n"
+                "-x = 1\n"
+                "diff --git a/src/pricing.py b/src/pricing.py\n"
+                "--- a/src/pricing.py\n"
+                "+++ b/src/pricing.py\n"
+                "@@ -1 +1 @@\n"
+                "-a\n"
+                "+b\n"
+            ),
+            "bare_diff_git_header": (
+                "diff --git\n"
+                "--- a/src/pricing.py\n"
+                "+++ b/src/pricing.py\n"
+                "@@ -1 +1 @@\n"
+                "-a\n"
+                "+b\n"
+            ),
+            "zero_count_addition_exceeded_by_deletion": (
+                "--- a/src/pricing.py\n"
+                "+++ b/src/pricing.py\n"
+                "@@ -1,0 +2,1 @@\n"
+                "-unexpected\n"
+                "+added\n"
+            ),
+            "zero_count_deletion_exceeded_by_addition": (
+                "--- a/src/pricing.py\n"
+                "+++ b/src/pricing.py\n"
+                "@@ -1,1 +1,0 @@\n"
+                "+unexpected\n"
+                "-removed\n"
+            ),
+        }
+        for label, bad_diff in malformed_diffs.items():
+            with self.subTest(case=label):
+                resp = self._analyze_patch_diff(bad_diff)
+                self.assertEqual(resp.status, "error")
+                assert resp.error is not None
+                self.assertEqual(resp.error.code, "MALFORMED_MODEL_OUTPUT")
+
+    def test_accepts_valid_zero_count_hunks_multifile_and_dev_null_diffs(self) -> None:
+        valid_diffs = {
+            "zero_count_addition_hunk": (
+                "--- a/src/pricing.py\n"
+                "+++ b/src/pricing.py\n"
+                "@@ -5,0 +6,2 @@\n"
+                "+# added comment\n"
+                "+TAX_RATE = 0.0\n"
+            ),
+            "zero_count_deletion_hunk": (
+                "--- a/src/pricing.py\n"
+                "+++ b/src/pricing.py\n"
+                "@@ -5,2 +4,0 @@\n"
+                "-# obsolete\n"
+                "-OLD_RATE = 0.1\n"
+            ),
+            "multifile_git_diff_with_no_newline_marker": (
+                "diff --git a/src/pricing.py b/src/pricing.py\n"
+                "index 1111111..2222222 100644\n"
+                "--- a/src/pricing.py\n"
+                "+++ b/src/pricing.py\n"
+                "@@ -1 +1 @@\n"
+                "-    return price - (price * discount_pct)\n"
+                "\\ No newline at end of file\n"
+                "+    return price - (price * (discount_pct / 100.0))\n"
+                "\\ No newline at end of file\n"
+                "\n"
+                "diff --git a/src/helpers.py b/src/helpers.py\n"
+                "index 3333333..4444444 100644\n"
+                "--- a/src/helpers.py\n"
+                "+++ b/src/helpers.py\n"
+                "@@ -1,2 +1,2 @@ def clamp(x):\n"
+                " def clamp(x):\n"
+                "-    return x\n"
+                "+    return max(0.0, x)\n"
+            ),
+            "dev_null_new_file_diff": (
+                "diff --git a/src/new_pricing.py b/src/new_pricing.py\n"
+                "new file mode 100644\n"
+                "--- /dev/null\n"
+                "+++ b/src/new_pricing.py\n"
+                "@@ -0,0 +1,2 @@\n"
+                "+def pct(val: float) -> float:\n"
+                "+    return val / 100.0\n"
+            ),
+            "dev_null_deleted_file_diff": (
+                "diff --git a/src/old_pricing.py b/src/old_pricing.py\n"
+                "deleted file mode 100644\n"
+                "--- a/src/old_pricing.py\n"
+                "+++ /dev/null\n"
+                "@@ -1,2 +0,0 @@\n"
+                "-def old_pct(val: float) -> float:\n"
+                "-    return val\n"
+            ),
+        }
+        for label, valid_diff in valid_diffs.items():
+            with self.subTest(case=label):
+                resp = self._analyze_patch_diff(valid_diff)
+                self.assertEqual(resp.status, "ok")
+                self.assertIsNotNone(resp.suggested_fix)
+                assert resp.suggested_fix is not None
+                self.assertEqual(resp.suggested_fix.patch_diff, valid_diff.strip())
+
+    def test_diff_validator_no_newline_placement_blank_context_and_git_header_consistency(
+        self,
+    ) -> None:
+        rejected_cases = {
+            "no_newline_immediately_after_hunk_header": (
+                "--- a/src/pricing.py\n"
+                "+++ b/src/pricing.py\n"
+                "@@ -1 +1 @@\n"
+                "\\ No newline at end of file\n"
+                "-x = 1\n"
+                "+x = 2\n"
+            ),
+            "consecutive_no_newline_markers_inside_hunk": (
+                "--- a/src/pricing.py\n"
+                "+++ b/src/pricing.py\n"
+                "@@ -1 +1 @@\n"
+                "-x = 1\n"
+                "\\ No newline at end of file\n"
+                "\\ No newline at end of file\n"
+                "+x = 2\n"
+            ),
+            "consecutive_no_newline_markers_after_hunk": (
+                "--- a/src/pricing.py\n"
+                "+++ b/src/pricing.py\n"
+                "@@ -1 +1 @@\n"
+                "-x = 1\n"
+                "+x = 2\n"
+                "\\ No newline at end of file\n"
+                "\\ No newline at end of file\n"
+            ),
+            "mismatched_diff_git_and_minus_plus_headers": (
+                "diff --git a/src/pricing.py b/src/pricing.py\n"
+                "--- a/src/other.py\n"
+                "+++ b/src/other.py\n"
+                "@@ -1 +1 @@\n"
+                "-x = 1\n"
+                "+x = 2\n"
+            ),
+            "mismatched_rename_header_vs_diff_git": (
+                "diff --git a/src/old.py b/src/new.py\n"
+                "rename from src/other.py\n"
+                "rename to src/new.py\n"
+                "--- a/src/old.py\n"
+                "+++ b/src/new.py\n"
+                "@@ -1 +1 @@\n"
+                "-x = 1\n"
+                "+x = 2\n"
+            ),
+            "dev_null_in_diff_git_header_rejected": (
+                "diff --git /dev/null b/src/new.py\n"
+                "--- /dev/null\n"
+                "+++ b/src/new.py\n"
+                "@@ -0,0 +1,1 @@\n"
+                "+x = 2\n"
+            ),
+            "dev_null_new_file_with_unequal_diff_git_paths": (
+                "diff --git a/src/old.py b/src/new.py\n"
+                "--- /dev/null\n"
+                "+++ b/src/new.py\n"
+                "@@ -0,0 +1,1 @@\n"
+                "+x = 2\n"
+            ),
+        }
+        for label, bad_diff in rejected_cases.items():
+            with self.subTest(rejected=label):
+                resp = self._analyze_patch_diff(bad_diff)
+                self.assertEqual(resp.status, "error")
+                assert resp.error is not None
+                self.assertEqual(resp.error.code, "MALFORMED_MODEL_OUTPUT")
+
+        trailing_blank_context_diff = (
+            "diff --git a/src/pricing.py b/src/pricing.py\n"
+            "--- a/src/pricing.py\n"
+            "+++ b/src/pricing.py\n"
+            "@@ -1,2 +1,2 @@\n"
+            "-x = 1\n"
+            "+x = 2\n"
+            " \n"
+        )
+        accepted_cases = {
+            "correctly_placed_no_newline_after_context": (
+                "--- a/src/pricing.py\n"
+                "+++ b/src/pricing.py\n"
+                "@@ -1,2 +1,2 @@\n"
+                "-x = 1\n"
+                "+x = 2\n"
+                " unchanged\n"
+                "\\ No newline at end of file"
+            ),
+            "trailing_blank_context_line": trailing_blank_context_diff,
+            "valid_rename_with_hunk": (
+                "diff --git a/src/old_pricing.py b/src/pricing.py\n"
+                "similarity index 90%\n"
+                "rename from src/old_pricing.py\n"
+                "rename to src/pricing.py\n"
+                "--- a/src/old_pricing.py\n"
+                "+++ b/src/pricing.py\n"
+                "@@ -1 +1 @@\n"
+                "-x = 1\n"
+                "+x = 2"
+            ),
+            "valid_copy_with_hunk": (
+                "diff --git a/src/pricing.py b/src/pricing_copy.py\n"
+                "similarity index 95%\n"
+                "copy from src/pricing.py\n"
+                "copy to src/pricing_copy.py\n"
+                "--- a/src/pricing.py\n"
+                "+++ b/src/pricing_copy.py\n"
+                "@@ -1 +1 @@\n"
+                "-x = 1\n"
+                "+x = 2"
+            ),
+            "multifile_git_diff_then_standalone_second_file": (
+                "diff --git a/src/pricing.py b/src/pricing.py\n"
+                "--- a/src/pricing.py\n"
+                "+++ b/src/pricing.py\n"
+                "@@ -1 +1 @@\n"
+                "-x = 1\n"
+                "+x = 2\n"
+                "--- a/src/other.py\n"
+                "+++ b/src/other.py\n"
+                "@@ -1 +1 @@\n"
+                "-y = 1\n"
+                "+y = 2"
+            ),
+        }
+        for label, valid_diff in accepted_cases.items():
+            with self.subTest(accepted=label):
+                resp = self._analyze_patch_diff(valid_diff)
+                self.assertEqual(resp.status, "ok")
+                self.assertIsNotNone(resp.suggested_fix)
+                assert resp.suggested_fix is not None
+                self.assertEqual(resp.suggested_fix.patch_diff, valid_diff.strip("\r\n"))
+
+    def test_patch_diff_preserves_password_variable_and_rejects_detected_secrets(
+        self,
+    ) -> None:
+        legit_patch = (
+            "--- a/src/auth.py\n"
+            "+++ b/src/auth.py\n"
+            "@@ -1,2 +1,2 @@\n"
+            " def verify(password: str, expected_password: str) -> bool:\n"
+            "-    return check(password=None)\n"
+            "+    return check(password=expected_password)\n"
+        )
+        payload_legit = json.loads(_sample_valid_model_json())
+        payload_legit["summary"] = 'Auth failed for password="leaked_summary_secret"'
+        payload_legit["likely_cause"] = "Hypothesis: token Bearer header_secret_token_999999 rejected."
+        payload_legit["observed_evidence"] = [
+            {
+                "fact": f"Echoed key {self.valid_config.api_key}",
+                "source": "logs:L1",
+            }
+        ]
+        payload_legit["alternative_causes"] = [
+            "Check DATABASE_URL=postgresql://admin:Sup3rSecretPass!@db.internal:5432/app"
+        ]
+        payload_legit["limitations"] = [
+            "SESSION_SECRET='unredacted_limitation_secret'"
+        ]
+        payload_legit["suggested_fix"] = {
+            "explanation": 'Pass expected_password instead of None; ignore API_KEY="exp_secret".',
+            "patch_diff": legit_patch,
+            "target_files": ["src/auth.py"],
+        }
+
+        resp_legit = FailureAnalysisService(
+            config=self.valid_config,
+            client=_MockModelClient(response_text=json.dumps(payload_legit)),
+        ).analyze(
+            {
+                "test_name": "tests/test_auth.py::test_verify",
+                "failure_message": "AssertionError in src/auth.py",
+                "file_path": "src/auth.py",
+            }
+        )
+
+        self.assertEqual(resp_legit.status, "ok")
+        self.assertIsNotNone(resp_legit.suggested_fix)
+        assert resp_legit.suggested_fix is not None
+        # Patch diff is unmutated and remains structurally valid.
+        self.assertEqual(resp_legit.suggested_fix.patch_diff, legit_patch.strip("\r\n"))
+        self.assertNotIn("[REDACTED]", resp_legit.suggested_fix.patch_diff)
+        from backend.failure_analysis.service import _validate_patch_diff_paths
+
+        assert resp_legit.suggested_fix.patch_diff is not None
+        self.assertEqual(
+            _validate_patch_diff_paths(resp_legit.suggested_fix.patch_diff),
+            ["src/auth.py"],
+        )
+        # Other text fields still enforce full secret redaction.
+        self.assertIn("[REDACTED]", resp_legit.summary)
+        self.assertNotIn("leaked_summary_secret", resp_legit.summary)
+        self.assertIn("[REDACTED]", resp_legit.likely_cause)
+        self.assertNotIn("header_secret_token_999999", resp_legit.likely_cause)
+        self.assertIn("[REDACTED]", resp_legit.observed_evidence[0].fact)
+        assert self.valid_config.api_key is not None
+        self.assertNotIn(self.valid_config.api_key, resp_legit.observed_evidence[0].fact)
+        self.assertNotIn("Sup3rSecretPass!", resp_legit.alternative_causes[0])
+        self.assertNotIn("unredacted_limitation_secret", " ".join(resp_legit.limitations))
+        self.assertIn("[REDACTED]", resp_legit.suggested_fix.explanation)
+        self.assertNotIn("exp_secret", resp_legit.suggested_fix.explanation)
+
+        secret_values = [
+            self.valid_config.api_key,
+            "github_pat_1234567890abcdefghijklmnop",
+            "postgresql://admin:Sup3rSecretPass!@db.internal:5432/prod",
+            "sk-liveSecretToken1234567890abcd",
+        ]
+        for secret in secret_values:
+            with self.subTest(secret=secret[:12]):
+                secret_patch = (
+                    "--- a/src/auth.py\n"
+                    "+++ b/src/auth.py\n"
+                    "@@ -1 +1 @@\n"
+                    "-TOKEN = ''\n"
+                    f"+TOKEN = '{secret}'\n"
+                )
+                resp_secret = self._analyze_patch_diff(secret_patch)
+                self.assertEqual(resp_secret.status, "error")
+                self.assertIsNone(resp_secret.suggested_fix)
+                assert resp_secret.error is not None
+                self.assertEqual(resp_secret.error.code, "MALFORMED_MODEL_OUTPUT")
+                serialized = json.dumps(resp_secret.to_dict())
+                self.assertNotIn(secret, serialized)
+
+    def test_patch_diff_hardcoded_credential_assignment_positive_and_negative_cases(
+        self,
+    ) -> None:
+        safe_code_lines = [
+            "password: str",
+            "password = None",
+            "password = expected_password",
+            'password = os.environ["PASSWORD"]',
+            "api_key = settings.api_key",
+            'api_key = "YOUR_API_KEY_HERE"',
+            'password = "[REDACTED]"',
+            "api_key = YOUR_API_KEY_HERE",
+            "secret = [REDACTED]",
+            'password: str = os.environ["PASSWORD"]',
+            'if password == "not_an_assignment_value": pass',
+            "password = expectedPassword",
+            "password = expectedPassword2",
+            "password = SecretStrV2",
+            "password = Base64Str",
+            "password = someVeryLongIdentifierWithDigits123",
+            "api_key = defaultClientApiKey",
+            "api_key = someVeryLongCamelCaseVariableNameHere",
+            "password = _internal_password",
+            "api_key = OAUTH2_CLIENT_KEY",
+            "password = expected_password_v2",
+            "password: Base64Str",
+            "password: SecretStrV2",
+            "api_key = `${settings.apiKey}`",
+            'password = f"prefix_{expected_password}"',
+            'password = "expected_password"',
+            'api_key = "configured_api_key"',
+            'password = "test_password_fixture"',
+        ]
+        for safe_line in safe_code_lines:
+            with self.subTest(safe_line=safe_line):
+                safe_patch = (
+                    "--- a/src/auth.py\n"
+                    "+++ b/src/auth.py\n"
+                    "@@ -1 +1 @@\n"
+                    "-pass\n"
+                    f"+{safe_line}\n"
+                )
+                resp = self._analyze_patch_diff(safe_patch)
+                self.assertEqual(resp.status, "ok")
+                self.assertIsNotNone(resp.suggested_fix)
+                assert resp.suggested_fix is not None
+                self.assertEqual(resp.suggested_fix.patch_diff, safe_patch.strip("\r\n"))
+
+        hardcoded_cases = [
+            ('password = "SecretPassword"', "SecretPassword"),
+            ('password = "MyHardcodedPassword123"', "MyHardcodedPassword123"),
+            ('password: str = "MyHardcodedPassword123"', "MyHardcodedPassword123"),
+            ('self.password = "SecretPassword"', "SecretPassword"),
+            ('password = b"SecretPassword"', "SecretPassword"),
+            ('private_key = r"RawSecretKeyMaterial"', "RawSecretKeyMaterial"),
+            ("api_key = `StaticSecretToken`", "StaticSecretToken"),
+            ('api_key = "StaticSecretToken"', "StaticSecretToken"),
+            ('apiKey = "MyHardcodedSecretKey"', "MyHardcodedSecretKey"),
+            ('accessToken: "SecretAccessToken123"', "SecretAccessToken123"),
+            ('privateKey = "SecretPrivateKeyValue"', "SecretPrivateKeyValue"),
+            ('headers = {"x-api-key": "SecretHeaderKeyValue"}', "SecretHeaderKeyValue"),
+            ('api_key?: string = "HardcodedTsSecret"', "HardcodedTsSecret"),
+            ("SECRET = 'hardcoded-secret-val-99'", "hardcoded-secret-val-99"),
+            ('api_key = "hardcoded-secret-value-99"', "hardcoded-secret-value-99"),
+            ('password = "custom_literal_api_key_987"', "custom_literal_api_key_987"),
+            ('password = "my_secret_value"', "my_secret_value"),
+            ('API_KEY = "custom_literal_api_key_987"', "custom_literal_api_key_987"),
+            ('ACCESS_TOKEN = "hardcoded_access_token_xyz"', "hardcoded_access_token_xyz"),
+            ('PRIVATE_KEY = "raw-private-key-material-abc"', "raw-private-key-material-abc"),
+            ('api_key: "VeryLongAlphabeticCredentialWithoutDigits"', "VeryLongAlphabeticCredentialWithoutDigits"),
+            ("PASSWORD=SecretPassword", "SecretPassword"),
+            ("PASSWORD=MyHardcodedPass123", "MyHardcodedPass123"),
+            ("password = MyHardcodedPass123", "MyHardcodedPass123"),
+            ("password = secret123", "secret123"),
+            ("password = s3cr3t99", "s3cr3t99"),
+            ("API_KEY=4f8a9c2e1b7d3a6f9c0e", "4f8a9c2e1b7d3a6f9c0e"),
+            ("api_key: unquoted-secret-key-123", "unquoted-secret-key-123"),
+        ]
+        for bad_line, secret_fragment in hardcoded_cases:
+            with self.subTest(bad_line=bad_line):
+                bad_patch = (
+                    "--- a/src/auth.py\n"
+                    "+++ b/src/auth.py\n"
+                    "@@ -1 +1 @@\n"
+                    "-pass\n"
+                    f"+{bad_line}\n"
+                )
+                resp = self._analyze_patch_diff(bad_patch)
+                self.assertEqual(resp.status, "error")
+                self.assertIsNone(resp.suggested_fix)
+                assert resp.error is not None
+                self.assertEqual(resp.error.code, "MALFORMED_MODEL_OUTPUT")
+                serialized = json.dumps(resp.to_dict())
+                self.assertNotIn(secret_fragment, serialized)
 
 
 if __name__ == "__main__":
