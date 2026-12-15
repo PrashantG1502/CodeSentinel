@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import email.message
+import http.client
 import io
 import json
+import os
 import socket
+import ssl
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 import urllib.error
 import urllib.request
 from typing import Any
@@ -19,6 +25,7 @@ from backend.failure_analysis import (
     FailureAnalysisService,
     GeminiConfig,
     RequestValidationError,
+    SuggestedFix,
     analyze_failure,
     analyze_failure_dict,
     normalize_model_name,
@@ -34,6 +41,7 @@ from backend.failure_analysis.client import (
     GeminiQuotaError,
     GeminiTimeoutError,
 )
+from backend.failure_analysis.config import DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS
 from backend.failure_analysis.prompting import SYSTEM_INSTRUCTION, build_user_prompt
 from backend.failure_analysis.sanitizer import bound_text, prepare_bounded_context, redact_secrets
 from backend.failure_analysis.service import UNVERIFIED_LIMITATION
@@ -130,6 +138,17 @@ class TestGeminiConfig(unittest.TestCase):
             self.assertEqual(cfg.model, DEFAULT_GEMINI_MODEL)
             self.assertEqual(cfg.max_output_tokens, DEFAULT_MAX_OUTPUT_TOKENS)
 
+    def test_rejects_non_finite_and_excessive_timeouts(self) -> None:
+        for raw_timeout in ("inf", "-inf", "nan", "0", "-5", str(MAX_TIMEOUT_SECONDS + 1), "abc"):
+            with self.subTest(raw_timeout=raw_timeout):
+                cfg = GeminiConfig.from_env({"GEMINI_TIMEOUT_SECONDS": raw_timeout})
+                self.assertEqual(cfg.timeout_seconds, DEFAULT_TIMEOUT_SECONDS)
+
+        for bad_val in (float("inf"), float("-inf"), float("nan"), 0.0, -1.0, MAX_TIMEOUT_SECONDS + 0.1):
+            with self.subTest(bad_val=bad_val):
+                with self.assertRaises(ValueError):
+                    GeminiConfig(timeout_seconds=bad_val)
+
     def test_normalizes_model_prefix(self) -> None:
         self.assertEqual(normalize_model_name("models/gemini-2.5-flash"), "gemini-2.5-flash")
         self.assertEqual(normalize_model_name("models/"), DEFAULT_GEMINI_MODEL)
@@ -159,6 +178,79 @@ class TestGeminiConfig(unittest.TestCase):
             with self.subTest(url=invalid_url):
                 with self.assertRaises(ValueError):
                     GeminiConfig(base_url=invalid_url)
+
+    def test_explicit_mapping_is_isolated_from_dotenv_and_os_environ(self) -> None:
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "AIzaOsEnvOverrideKey123456"}, clear=False):
+            empty_cfg = GeminiConfig.from_env({})
+            self.assertFalse(empty_cfg.is_configured)
+            self.assertIsNone(empty_cfg.api_key)
+
+            explicit_cfg = GeminiConfig.from_env(
+                {
+                    "GEMINI_API_KEY": "AIzaExplicitMapKey1234567",
+                    "GEMINI_MODEL": "gemini-2.5-pro",
+                    "GEMINI_TIMEOUT_SECONDS": "12",
+                }
+            )
+            self.assertTrue(explicit_cfg.is_configured)
+            self.assertEqual(explicit_cfg.api_key, "AIzaExplicitMapKey1234567")
+            self.assertEqual(explicit_cfg.model, "gemini-2.5-pro")
+            self.assertEqual(explicit_cfg.timeout_seconds, 12.0)
+
+    def test_loads_from_shared_settings_across_working_directories(self) -> None:
+        from app.core.config import Settings
+
+        synthetic_key = "AIzaTempDotenvSyntheticKey12345"
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            env_file = tmp_path / ".env"
+            env_file.write_text(
+                "\n".join(
+                    [
+                        f"GEMINI_API_KEY={synthetic_key}",
+                        "GEMINI_MODEL=models/gemini-2.5-pro",
+                        "GEMINI_TIMEOUT_SECONDS=18",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            subdir = tmp_path / "nested" / "workdir"
+            subdir.mkdir(parents=True)
+
+            with mock.patch.dict(os.environ, {}, clear=True):
+                old_cwd = Path.cwd()
+                try:
+                    os.chdir(subdir)
+                    settings = Settings(_env_file=env_file)
+                    with mock.patch("app.core.config.Settings", return_value=settings):
+                        cfg = GeminiConfig.from_env()
+                finally:
+                    os.chdir(old_cwd)
+
+            self.assertTrue(cfg.is_configured)
+            self.assertEqual(cfg.api_key, synthetic_key)
+            self.assertEqual(cfg.model, "gemini-2.5-pro")
+            self.assertEqual(cfg.timeout_seconds, 18.0)
+            self.assertNotIn(synthetic_key, repr(cfg))
+
+    def test_placeholder_and_missing_in_settings_remain_unconfigured(self) -> None:
+        from app.core.config import Settings
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            env_file = Path(tmp_dir) / ".env"
+            env_file.write_text("GEMINI_API_KEY=your-gemini-api-key\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {}, clear=True):
+                settings = Settings(_env_file=env_file)
+                with mock.patch("app.core.config.Settings", return_value=settings):
+                    cfg = GeminiConfig.from_env()
+                self.assertFalse(cfg.is_configured)
+                self.assertIsNone(cfg.api_key)
+                self.assertEqual(cfg.model, DEFAULT_GEMINI_MODEL)
+                self.assertEqual(cfg.timeout_seconds, DEFAULT_TIMEOUT_SECONDS)
+
+                unconfigured = Settings(_env_file=None).get_gemini_config()
+                self.assertFalse(unconfigured.is_configured)
+                self.assertIsNone(unconfigured.api_key)
 
 
 class TestRequestValidationAndBounding(unittest.TestCase):
@@ -199,6 +291,14 @@ class TestRequestValidationAndBounding(unittest.TestCase):
             FailureAnalysisRequest(test_name="test_x", failure_message=123)  # type: ignore[arg-type]
         with self.assertRaises(RequestValidationError):
             FailureAnalysisRequest(test_name="test_x", logs="err", language=123)  # type: ignore[arg-type]
+        with self.assertRaises(RequestValidationError):
+            FailureAnalysisRequest(test_name="test_x", logs="err", run_id="run_\x00bad")
+        with self.assertRaises(RequestValidationError):
+            FailureAnalysisRequest.from_dict({"test_name": "test_x", "logs": "err", "run_id": "run\x001"})
+
+    def test_suggested_fix_enforces_requires_retest_true(self) -> None:
+        fix = SuggestedFix(explanation="Fix something", requires_retest=False)
+        self.assertTrue(fix.requires_retest)
 
     def test_zero_and_tiny_budget_truncation(self) -> None:
         self.assertEqual(bound_text("abcdef", 0), ("", True))
@@ -273,6 +373,11 @@ class TestRequestValidationAndBounding(unittest.TestCase):
                 "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtestbody\n-----END RSA PRIVATE KEY-----",
                 "MIIEowIBAAKCAQEAtestbody",
             ),
+            ('GEMINI_API_KEY="unclosed_truncated_secret', "unclosed_truncated_secret"),
+            ("SESSION_SECRET='unclosed_single_quote_secret", "unclosed_single_quote_secret"),
+            ('{"api_key": "unclosed_json_secret', "unclosed_json_secret"),
+            ("password: yaml_plain_secret_value\nnext_field: ok", "yaml_plain_secret_value"),
+            ("api_key: yaml_api_secret_123", "yaml_api_secret_123"),
         ]
         for raw, secret_part in samples:
             with self.subTest(secret=secret_part[:12]):
@@ -280,6 +385,10 @@ class TestRequestValidationAndBounding(unittest.TestCase):
                 self.assertTrue(changed)
                 self.assertNotIn(secret_part, redacted)
                 self.assertIn("[REDACTED]", redacted)
+
+        untouched, untouched_changed = redact_secrets("password:\nnext_field: ok")
+        self.assertFalse(untouched_changed)
+        self.assertIn("next_field: ok", untouched)
 
     def test_prompt_escapes_delimiter_breakouts_and_marks_untrusted_data(self) -> None:
         req = FailureAnalysisRequest(
@@ -463,6 +572,41 @@ class TestGeminiClientTransport(unittest.TestCase):
         with self.assertRaises(GeminiNetworkError):
             GeminiClient(cfg, transport=network_transport).generate_analysis("x")
 
+    def test_stream_and_socket_errors_during_read_map_without_secret_leak(self) -> None:
+        api_key = "AIzaStreamReadSecretKey123456789"
+        cfg = GeminiConfig(api_key=api_key)
+
+        class _FailingReadResponse:
+            def __init__(self, exc: Exception) -> None:
+                self._exc = exc
+
+            def read(self) -> bytes:
+                raise self._exc
+
+            def __enter__(self) -> _FailingReadResponse:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        stream_errors: list[tuple[Exception, type[Exception]]] = [
+            (http.client.IncompleteRead(b"partial"), GeminiProviderError),
+            (http.client.RemoteDisconnected(f"closed for {api_key}"), GeminiProviderError),
+            (ConnectionResetError(f"reset {api_key}"), GeminiNetworkError),
+            (ssl.SSLError(f"tls error {api_key}"), GeminiNetworkError),
+        ]
+        for exc, expected_cls in stream_errors:
+            with self.subTest(exc=type(exc).__name__):
+                client = GeminiClient(
+                    cfg,
+                    transport=lambda req, timeout, e=exc: _FailingReadResponse(e),
+                )
+                with self.assertRaises(expected_cls) as ctx:
+                    client.generate_analysis("prompt")
+                self.assertNotIn(api_key, str(ctx.exception))
+                if isinstance(ctx.exception, GeminiProviderError):
+                    self.assertTrue(ctx.exception.retryable)
+
 
 class TestFailureAnalysisService(unittest.TestCase):
     def setUp(self) -> None:
@@ -495,16 +639,46 @@ class TestFailureAnalysisService(unittest.TestCase):
         self.assertEqual(result["meta"]["model"], "gemini-2.5-flash")
 
     def test_analyze_failure_supports_code_fences_null_fix_and_dev_null_new_file_diff(self) -> None:
-        fenced = "```json\n" + _sample_valid_model_json().replace("--- a/src/pricing.py", "--- /dev/null") + "\n```"
-        resp = analyze_failure(
+        base_json = _sample_valid_model_json().replace("--- a/src/pricing.py", "--- /dev/null")
+        fence_variants = [
+            "```json\n" + base_json + "\n```",
+            "```JSON\n" + base_json + "\n```\nNote: unverified.",
+            "```json " + base_json + " ```",
+        ]
+        for fenced in fence_variants:
+            with self.subTest(prefix=fenced[:12]):
+                resp = analyze_failure(
+                    self.valid_payload,
+                    config=self.valid_config,
+                    client=_MockModelClient(response_text=fenced),
+                )
+                self.assertEqual(resp.status, "ok")
+                self.assertIsNotNone(resp.suggested_fix)
+                assert resp.suggested_fix is not None
+                self.assertTrue(resp.suggested_fix.requires_retest)
+
+        # Ensure ---/+++ code lines inside a diff hunk are not misclassified as unsafe headers,
+        # and that exiting the hunk when counts reach zero still validates a second file header.
+        hunk_diff_payload = json.loads(_sample_valid_model_json())
+        hunk_diff_payload["suggested_fix"]["patch_diff"] = (
+            "--- a/src/pricing.py\n"
+            "+++ b/src/pricing.py\n"
+            "@@ -1,2 +1,2 @@\n"
+            "--- /etc/comment_like_removed_line\n"
+            "+++ /etc/comment_like_added_line\n"
+            " return 0\n"
+            "--- a/src/other.py\n"
+            "+++ b/src/other.py\n"
+            "@@ -1 +1 @@\n"
+            "-x = 1\n"
+            "+x = 2\n"
+        )
+        resp_hunk = analyze_failure(
             self.valid_payload,
             config=self.valid_config,
-            client=_MockModelClient(response_text=fenced),
+            client=_MockModelClient(response_text=json.dumps(hunk_diff_payload)),
         )
-        self.assertEqual(resp.status, "ok")
-        self.assertIsNotNone(resp.suggested_fix)
-        assert resp.suggested_fix is not None
-        self.assertTrue(resp.suggested_fix.requires_retest)
+        self.assertEqual(resp_hunk.status, "ok")
 
         no_fix_payload = json.loads(_sample_valid_model_json())
         no_fix_payload["suggested_fix"] = None
@@ -522,8 +696,14 @@ class TestFailureAnalysisService(unittest.TestCase):
             "\\Windows\\System32\\drivers\\etc\\hosts",
             "C:\\Users\\secret.txt",
             "../.env",
+            '"../.env"',
+            "'../.env'",
             "src/../../.env",
             "~/.ssh/id_rsa",
+            ".env",
+            ".env.production",
+            ".git/config",
+            "subdir/.git/hooks/pre-commit",
         ]
         for bad_path in unsafe_paths:
             with self.subTest(bad_path=bad_path):
@@ -552,6 +732,26 @@ class TestFailureAnalysisService(unittest.TestCase):
                 assert resp2.error is not None
                 self.assertEqual(resp2.error.code, "MALFORMED_MODEL_OUTPUT")
 
+        standalone_bad_diffs = [
+            "+++ /etc/passwd\n@@ -1 +1 @@\n+root\n",
+            "--- /etc/passwd\n@@ -1 +1 @@\n-root\n",
+            '--- "a/../../.env"\n+++ "b/../../.env"\n@@ -1 +1 @@\n-a\n+b\n',
+            "diff --git a/src/pricing.py b/../../.env\n@@ -1 +1 @@\n-a\n+b\n",
+            "diff --git a/src/pricing.py b/.git/config\n@@ -1 +1 @@\n-a\n+b\n",
+            "--- a/src/pricing.py\n+++ b/src/pricing.py\n@@ -1 +1 @@\n-a\n+b\n--- a/../../.env\n+++ b/../../.env\n@@ -1 +1 @@\n-x\n+y\n",
+        ]
+        for bad_diff in standalone_bad_diffs:
+            with self.subTest(bad_diff=bad_diff[:35]):
+                payload = json.loads(_sample_valid_model_json())
+                payload["suggested_fix"]["patch_diff"] = bad_diff
+                resp = FailureAnalysisService(
+                    config=self.valid_config,
+                    client=_MockModelClient(response_text=json.dumps(payload)),
+                ).analyze(self.valid_payload)
+                self.assertEqual(resp.status, "error")
+                assert resp.error is not None
+                self.assertEqual(resp.error.code, "MALFORMED_MODEL_OUTPUT")
+
     def test_missing_api_key_returns_unavailable(self) -> None:
         service = FailureAnalysisService(config=GeminiConfig(api_key=None))
         resp = service.analyze(self.valid_payload)
@@ -564,14 +764,23 @@ class TestFailureAnalysisService(unittest.TestCase):
         self.assertEqual(resp.error.code, "MISSING_API_KEY")
         self.assertFalse(resp.error.retryable)
 
-    def test_invalid_request_returns_structured_error(self) -> None:
-        service = FailureAnalysisService(config=self.valid_config, client=_MockModelClient("{}"))
-        resp = service.analyze({"test_name": ""})
+    def test_invalid_request_returns_structured_error_and_scrubs_run_id(self) -> None:
+        custom_secret = "proxy_custom_secret_token_98765"
+        service = FailureAnalysisService(
+            config=GeminiConfig(api_key=custom_secret),
+            client=_MockModelClient("{}"),
+        )
+        resp = service.analyze({"test_name": "", "run_id": f"run-{custom_secret}\x00"})
 
         self.assertEqual(resp.status, "error")
         assert resp.error is not None
         self.assertEqual(resp.error.code, "INVALID_REQUEST")
         self.assertFalse(resp.error.retryable)
+        self.assertIsNotNone(resp.run_id)
+        assert resp.run_id is not None
+        self.assertNotIn(custom_secret, resp.run_id)
+        self.assertNotIn("\x00", resp.run_id)
+        self.assertIn("[REDACTED]", resp.run_id)
 
     def test_provider_failures_return_structured_error_states(self) -> None:
         cases = [

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 import pytest
 
@@ -10,6 +12,7 @@ from app.core.config import (
     Settings,
     normalize_postgres_url,
     redact_database_url,
+    resolve_root_env_file,
 )
 from app.core.logging import sanitize_log_text
 from app.main import create_app
@@ -96,3 +99,64 @@ def test_health_returns_503_without_leaking_credentials_when_db_unreachable() ->
     engine = getattr(app.state, "engine", None)
     if engine is not None:
         engine.dispose()
+
+
+def test_settings_resolves_root_env_file_across_working_directories(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    expected_root_env = Path(__file__).resolve().parents[2] / ".env"
+
+    monkeypatch.chdir(expected_root_env.parent)
+    from_root = resolve_root_env_file()
+
+    monkeypatch.chdir(expected_root_env.parent / "backend")
+    from_backend = resolve_root_env_file()
+
+    monkeypatch.chdir(tmp_path)
+    from_other_dir = resolve_root_env_file()
+
+    assert from_root == expected_root_env
+    assert from_backend == expected_root_env
+    assert from_other_dir == expected_root_env
+
+
+def test_settings_loads_gemini_config_from_env_file_and_masks_secret(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_TIMEOUT_SECONDS", raising=False)
+
+    synthetic_key = "AIzaSharedSettingsDotenvKey1234"
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "\n".join(
+            [
+                f"GEMINI_API_KEY={synthetic_key}",
+                "GEMINI_MODEL=gemini-2.5-flash",
+                "GEMINI_TIMEOUT_SECONDS=25",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    settings = Settings(_env_file=env_file)
+    assert synthetic_key not in repr(settings)
+
+    gemini_cfg = settings.get_gemini_config()
+    assert gemini_cfg.is_configured is True
+    assert gemini_cfg.api_key == synthetic_key
+    assert gemini_cfg.model == "gemini-2.5-flash"
+    assert gemini_cfg.timeout_seconds == 25.0
+    assert synthetic_key not in repr(gemini_cfg)
+
+    missing_cfg = Settings(_env_file=None).get_gemini_config()
+    assert missing_cfg.is_configured is False
+    assert missing_cfg.api_key is None
+
+    if (Path(__file__).resolve().parents[2] / ".env").is_file():
+        monkeypatch.chdir(tmp_path)
+        root_cfg = Settings().get_gemini_config()
+        assert isinstance(root_cfg.is_configured, bool)
+        if root_cfg.api_key is not None:
+            assert root_cfg.api_key not in repr(root_cfg)

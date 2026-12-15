@@ -38,8 +38,10 @@ def validate_relative_patch_path(raw_path: str, *, allow_dev_null: bool = False)
     if not isinstance(raw_path, str):
         raise ValueError("Patch target path must be a string.")
     cleaned = raw_path.strip()
-    if not cleaned or "\x00" in cleaned:
-        raise ValueError("Patch target path must be a non-empty string without null bytes.")
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ('"', "'"):
+        cleaned = cleaned[1:-1].strip()
+    if not cleaned or "\x00" in cleaned or '"' in cleaned or "'" in cleaned:
+        raise ValueError("Patch target path must be a non-empty string without quotes or null bytes.")
     if allow_dev_null and cleaned == "/dev/null":
         return cleaned
     if (
@@ -54,6 +56,11 @@ def validate_relative_patch_path(raw_path: str, *, allow_dev_null: bool = False)
     parts = [segment for segment in normalized.split("/") if segment and segment != "."]
     if not parts or any(segment == ".." for segment in parts):
         raise ValueError(f"Patch target path must not traverse parent directories: '{cleaned}'.")
+    if any(
+        segment == ".git" or segment == ".env" or segment.startswith(".env.")
+        for segment in parts
+    ):
+        raise ValueError(f"Patch target path must not target sensitive files: '{cleaned}'.")
     return "/".join(parts)
 
 
@@ -107,6 +114,8 @@ class FailureAnalysisRequest:
                     raise RequestValidationError(
                         f"Field '{opt_field}' must be a string or null."
                     )
+                if opt_field == "run_id" and "\x00" in value:
+                    raise RequestValidationError("Field 'run_id' must not contain null bytes.")
                 object.__setattr__(self, opt_field, value.strip() or None)
 
         if self.exit_code is not None and (
@@ -174,6 +183,9 @@ class SuggestedFix:
     patch_diff: str | None = None
     target_files: list[str] = field(default_factory=list)
     requires_retest: bool = True
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "requires_retest", True)
 
 
 @dataclass(frozen=True)

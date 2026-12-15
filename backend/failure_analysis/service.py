@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import shlex
 import time
 from typing import Any, Mapping, Protocol
 
@@ -49,12 +51,26 @@ class MalformedModelOutputError(ValueError):
     """Raised when the model response cannot be parsed or fails schema checks."""
 
 
+_FENCE_OPEN_RE = re.compile(r"^```(?:json)?\s*", re.IGNORECASE)
+_HUNK_HEADER_RE = re.compile(r"^@@\s+-\d+(?:,(\d+))?\s+\+\d+(?:,(\d+))?\s+@@")
+
+
 def _strip_code_fence(raw_text: str) -> str:
     stripped = raw_text.strip()
-    if stripped.startswith("```"):
-        lines = stripped.splitlines()
-        if len(lines) >= 2 and lines[-1].strip() == "```":
-            return "\n".join(lines[1:-1]).strip()
+    if not stripped.startswith("```"):
+        return stripped
+
+    lines = stripped.splitlines()
+    if len(lines) == 1:
+        inner = _FENCE_OPEN_RE.sub("", stripped, count=1)
+        if inner.endswith("```"):
+            return inner[:-3].strip()
+        return stripped
+
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "```":
+            return "\n".join(lines[1:idx]).strip()
+
     return stripped
 
 
@@ -93,25 +109,97 @@ def _parse_evidence(value: Any, extra_secrets: tuple[str, ...]) -> list[Evidence
     return items
 
 
+def _unquote_diff_token(token: str) -> str:
+    cleaned = token.strip()
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ('"', "'"):
+        return cleaned[1:-1].strip()
+    return cleaned
+
+
 def _strip_diff_prefix(raw_target: str, expected_prefix: str) -> str:
-    stripped = raw_target.split("\t", 1)[0].strip()
+    stripped = _unquote_diff_token(raw_target.split("\t", 1)[0])
     if stripped.startswith(expected_prefix):
         return stripped[len(expected_prefix) :]
     return stripped
 
 
+def _validate_diff_git_header(line: str) -> None:
+    rest = line[len("diff --git ") :].strip()
+    if not rest:
+        return
+    try:
+        tokens = shlex.split(rest)
+    except ValueError as exc:
+        raise MalformedModelOutputError(f"Malformed diff --git header: {exc}") from exc
+    if len(tokens) < 2:
+        raise MalformedModelOutputError("Malformed diff --git header: expected two paths.")
+    old_path = _strip_diff_prefix(tokens[0], "a/")
+    new_path = _strip_diff_prefix(tokens[1], "b/")
+    try:
+        validate_relative_patch_path(old_path, allow_dev_null=True)
+        validate_relative_patch_path(new_path, allow_dev_null=True)
+    except ValueError as exc:
+        raise MalformedModelOutputError(f"Unsafe path in suggested patch_diff: {exc}") from exc
+
+
+def _parse_hunk_counts(line: str) -> tuple[bool, int, int]:
+    match = _HUNK_HEADER_RE.match(line)
+    if match is None:
+        return False, 0, 0
+    old_count = int(match.group(1)) if match.group(1) is not None else 1
+    new_count = int(match.group(2)) if match.group(2) is not None else 1
+    return True, old_count, new_count
+
+
+def _validate_header_path(raw_target: str, expected_prefix: str) -> None:
+    path = _strip_diff_prefix(raw_target, expected_prefix)
+    try:
+        validate_relative_patch_path(path, allow_dev_null=True)
+    except ValueError as exc:
+        raise MalformedModelOutputError(f"Unsafe path in suggested patch_diff: {exc}") from exc
+
+
 def _validate_patch_diff_paths(patch_diff: str) -> None:
     """Validate file header paths inside a unified diff against unsafe paths."""
-    lines = patch_diff.splitlines()
-    for idx, line in enumerate(lines):
-        if line.startswith("--- ") and idx + 1 < len(lines) and lines[idx + 1].startswith("+++ "):
-            old_path = _strip_diff_prefix(line[4:], "a/")
-            new_path = _strip_diff_prefix(lines[idx + 1][4:], "b/")
-            try:
-                validate_relative_patch_path(old_path, allow_dev_null=True)
-                validate_relative_patch_path(new_path, allow_dev_null=True)
-            except ValueError as exc:
-                raise MalformedModelOutputError(f"Unsafe path in suggested patch_diff: {exc}") from exc
+    in_hunk = False
+    has_counts = False
+    remaining_old = 0
+    remaining_new = 0
+
+    for line in patch_diff.splitlines():
+        if line.startswith("diff --git "):
+            in_hunk = False
+            has_counts = False
+            remaining_old = 0
+            remaining_new = 0
+            _validate_diff_git_header(line)
+            continue
+
+        if line.startswith("@@ ") or line == "@@":
+            has_counts, remaining_old, remaining_new = _parse_hunk_counts(line)
+            in_hunk = (not has_counts) or (remaining_old > 0 or remaining_new > 0)
+            continue
+
+        if in_hunk:
+            if has_counts:
+                if line.startswith("\\"):
+                    pass
+                elif line.startswith("-"):
+                    remaining_old = max(0, remaining_old - 1)
+                elif line.startswith("+"):
+                    remaining_new = max(0, remaining_new - 1)
+                else:
+                    remaining_old = max(0, remaining_old - 1)
+                    remaining_new = max(0, remaining_new - 1)
+                if remaining_old == 0 and remaining_new == 0:
+                    in_hunk = False
+                    has_counts = False
+            continue
+
+        if line.startswith("--- "):
+            _validate_header_path(line[4:], "a/")
+        elif line.startswith("+++ "):
+            _validate_header_path(line[4:], "b/")
 
 
 def _parse_suggested_fix(value: Any, extra_secrets: tuple[str, ...]) -> SuggestedFix | None:
@@ -262,6 +350,7 @@ class FailureAnalysisService:
         request_or_payload: FailureAnalysisRequest | Mapping[str, Any],
     ) -> FailureAnalysisResponse:
         """Analyze a bounded test failure and return a structured response or error state."""
+        extra_secrets = (self._config.api_key,) if self._config.api_key else ()
         raw_run_id = (
             request_or_payload.run_id
             if isinstance(request_or_payload, FailureAnalysisRequest)
@@ -271,7 +360,10 @@ class FailureAnalysisService:
             else None
         )
         safe_raw_run_id = (
-            _scrub_text(raw_run_id.strip(), ())[: self._bounds.max_run_id_chars] or None
+            _scrub_text(raw_run_id.replace("\x00", "").strip(), extra_secrets)[
+                : self._bounds.max_run_id_chars
+            ]
+            or None
             if raw_run_id is not None
             else None
         )
@@ -286,13 +378,12 @@ class FailureAnalysisService:
             return _error_response(
                 status="error",
                 code="INVALID_REQUEST",
-                message=str(exc),
+                message=_scrub_text(str(exc), extra_secrets),
                 retryable=False,
                 run_id=safe_raw_run_id,
                 model=self._config.model,
             )
 
-        extra_secrets = (self._config.api_key,) if self._config.api_key else ()
         context: BoundedContext = prepare_bounded_context(
             request,
             bounds=self._bounds,
@@ -403,7 +494,10 @@ class FailureAnalysisService:
             return _error_response(
                 status="error",
                 code="MALFORMED_MODEL_OUTPUT",
-                message=f"Gemini returned malformed analysis output: {exc}",
+                message=_scrub_text(
+                    f"Gemini returned malformed analysis output: {exc}",
+                    extra_secrets,
+                ),
                 retryable=True,
                 run_id=context.run_id,
                 model=self._config.model,

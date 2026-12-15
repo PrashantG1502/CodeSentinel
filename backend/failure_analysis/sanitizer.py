@@ -64,10 +64,16 @@ _SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
         r"\1[REDACTED]",
     ),
     (re.compile(r"\b(?:Bearer|Basic)\s+[0-9A-Za-z._+/=-]{16,}"), "[REDACTED]"),
-    # Quoted and unquoted env / config secret assignments (KEY=value, "key": "value").
+    # Quoted, unclosed-quoted, and unquoted env / config secret assignments.
     (
         re.compile(
             rf"(?i)\b({_SENSITIVE_KEY_NAME})\s*=\s*(['\"])(?!\[REDACTED\])(?:\\.|(?!\2).)+\2"
+        ),
+        r"\1=[REDACTED]",
+    ),
+    (
+        re.compile(
+            rf"(?i)\b({_SENSITIVE_KEY_NAME})\s*=\s*['\"](?!\[REDACTED\])[^\r\n]+"
         ),
         r"\1=[REDACTED]",
     ),
@@ -80,6 +86,18 @@ _SECRET_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             rf"(?i)([\"']?)({_SENSITIVE_KEY_NAME})\1\s*:\s*([\"'])(?!\[REDACTED\])(?:\\.|(?!\3).)+\3"
+        ),
+        r"\1\2\1: [REDACTED]",
+    ),
+    (
+        re.compile(
+            rf"(?i)([\"']?)({_SENSITIVE_KEY_NAME})\1\s*:\s*['\"](?!\[REDACTED\])[^\r\n]+"
+        ),
+        r"\1\2\1: [REDACTED]",
+    ),
+    (
+        re.compile(
+            rf"(?i)([\"']?)({_SENSITIVE_KEY_NAME})\1\s*:[ \t]*(?!\[REDACTED\])(?![\"'])(?![{{\[\r\n#])[^\s'\"`,}}\]#]+"
         ),
         r"\1\2\1: [REDACTED]",
     ),
