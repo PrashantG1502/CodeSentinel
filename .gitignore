@@ -134,7 +134,7 @@ test-results/
 # ===================================================================
 # Local Runner Artifacts (Option A direction)
 # ===================================================================
-runner/
+runner-work/
 .runner/
 runner-data/
 runner-logs/

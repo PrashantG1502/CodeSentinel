@@ -1,0 +1,6 @@
+{
+  "runner_id": "local-runner-01",
+  "job_status": "running",
+  "timestamp": "2026-12-14T18:00:10Z",
+  "progress_message": "Executing pytest suite in isolated workspace"
+}

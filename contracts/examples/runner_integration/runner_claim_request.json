@@ -1,0 +1,4 @@
+{
+  "runner_id": "local-runner-01",
+  "capabilities": ["pytest", "ruff", "eslint"]
+}
