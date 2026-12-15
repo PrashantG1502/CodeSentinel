@@ -76,6 +76,10 @@ python -m venv backend\.venv
 python -m venv runner\.venv
 .\runner\.venv\Scripts\python.exe -m pip install -e contracts
 .\runner\.venv\Scripts\python.exe -m pip install -e "runner[dev]"
+
+# Root PR #2 runner test suite (tests/ + member3_runner/)
+python -m venv member3_runner\.venv
+.\member3_runner\.venv\Scripts\python.exe -m pip install -r tests\requirements.txt
 ```
 
 ### 3. Install Frontend Dependencies
