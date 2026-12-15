@@ -16,11 +16,13 @@ from codesentinel_contracts import (
     RunResultsResponse,
     TestOutcome,
 )
+from codesentinel_contracts.limits import MAX_TITLE_LENGTH
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select
+from sqlalchemy.orm import Session
 
 from app.core.security import create_access_token
-from app.db.models import FindingRecord, RunAiAnalysis, VerificationRun
+from app.db.models import FindingRecord, RunAiAnalysis, RunResult, User, VerificationRun, Workspace
 from app.db.session import build_session_factory
 from app.services import ai_service, runner_service
 from tests.conftest import BACKEND_ROOT, JWT_TEST_SECRET
@@ -353,8 +355,42 @@ def test_background_ai_analysis_preserves_verified_facts_and_handles_errors(
         assert "RuntimeError" in ai_degraded.json()["diagnostic_note"]
 
 
+def _seed_workspace(
+    db_engine,
+    *,
+    workspace_id: UUID | None = None,
+    owner_user_id: UUID | None = None,
+    owner_email: str | None = None,
+    owner_name: str = "Workspace Owner",
+    slug: str | None = None,
+) -> UUID:
+    ws_id = workspace_id or uuid4()
+    with Session(db_engine) as session:
+        if owner_user_id is not None:
+            existing_user = session.get(User, owner_user_id)
+            if existing_user is None:
+                session.add(
+                    User(
+                        id=owner_user_id,
+                        email=(owner_email or f"{owner_user_id}@example.com").lower(),
+                        display_name=owner_name,
+                    )
+                )
+                session.flush()
+        session.add(
+            Workspace(
+                id=ws_id,
+                owner_user_id=owner_user_id,
+                name=f"Workspace {ws_id}",
+                slug=slug or f"ws-{ws_id}",
+            )
+        )
+        session.commit()
+    return ws_id
+
+
 def test_jwt_auth_ownership_and_honest_oauth_handling(
-    app_factory, runner_headers: dict[str, str]
+    app_factory, db_engine, runner_headers: dict[str, str]
 ) -> None:
     """Strict JWT/cookie ownership blocks anonymous and cross-user access; unconfigured OAuth returns 503."""
     app = app_factory(auth_required=True)
@@ -363,8 +399,22 @@ def test_jwt_auth_ownership_and_honest_oauth_handling(
     user_a_id, user_a_headers, user_a_token = _auth_headers_for(
         email="alice@example.com", display_name="Alice", workspace_id=ws_a
     )
-    _, user_b_headers, _ = _auth_headers_for(
+    user_b_id, user_b_headers, _ = _auth_headers_for(
         email="bob@example.com", display_name="Bob", workspace_id=ws_b
+    )
+    _seed_workspace(
+        db_engine,
+        workspace_id=ws_a,
+        owner_user_id=user_a_id,
+        owner_email="alice@example.com",
+        owner_name="Alice",
+    )
+    _seed_workspace(
+        db_engine,
+        workspace_id=ws_b,
+        owner_user_id=user_b_id,
+        owner_email="bob@example.com",
+        owner_name="Bob",
     )
 
     with TestClient(app) as local_client:
@@ -553,3 +603,580 @@ def test_phase14_alembic_upgrade_downgrade_postgres(
     command.upgrade(alembic_cfg, "head")
     tables_after_up = set(inspect(db_engine).get_table_names())
     assert {"findings", "run_ai_analyses", "verification_runs", "run_results"} <= tables_after_up
+
+
+def test_finding_title_length_boundaries_and_schema_alignment(
+    client: TestClient, runner_headers: dict[str, str]
+) -> None:
+    """Findings accept 200- and 256-char titles, match ORM column width, and reject >256."""
+    assert FindingRecord.__table__.c.title.type.length == MAX_TITLE_LENGTH == 256
+
+    title_200 = "A" * 200
+    title_256 = "B" * 256
+    run_id = _complete_run_with_findings(
+        client,
+        runner_headers,
+        commit_sha="f" * 40,
+        test_outcome="failed",
+        findings=[
+            {
+                "rule_id": "PYTEST-200",
+                "severity": "medium",
+                "title": title_200,
+                "message": "200-character finding title check.",
+                "file_path": "tests/test_titles.py",
+                "line": 10,
+            },
+            {
+                "rule_id": "PYTEST-256",
+                "severity": "high",
+                "title": title_256,
+                "message": "256-character finding title check.",
+                "file_path": "tests/test_titles.py",
+                "line": 20,
+            },
+        ],
+    )
+
+    findings_resp = client.get(f"/api/v1/runs/{run_id}/findings?include_ai=false")
+    assert findings_resp.status_code == 200
+    titles = [item["title"] for item in findings_resp.json()["items"]]
+    assert title_200 in titles
+    assert title_256 in titles
+
+    results_resp = client.get(f"/api/v1/runs/{run_id}/results")
+    assert results_resp.status_code == 200
+    result_titles = [item["title"] for item in results_resp.json()["findings"]]
+    assert title_200 in result_titles
+    assert title_256 in result_titles
+
+    # A title exceeding MAX_TITLE_LENGTH (256) must be rejected cleanly with 422.
+    create_resp = client.post(
+        "/api/v1/runs",
+        json=_sample_run_payload(commit_sha="e" * 40),
+    )
+    assert create_resp.status_code == 201
+    over_run_id = create_resp.json()["run_id"]
+    claim_resp = client.post(
+        "/api/v1/runner/claim",
+        json={"runner_id": "runner-title-limit"},
+        headers=runner_headers,
+    )
+    assert claim_resp.status_code == 200
+    assert claim_resp.json()["run"]["run_id"] == over_run_id
+
+    over_submit = client.post(
+        f"/api/v1/runner/runs/{over_run_id}/results",
+        json={
+            "runner_id": "runner-title-limit",
+            "commit_sha": "e" * 40,
+            "job_status": "completed",
+            "test_outcome": "failed",
+            "findings": [
+                {
+                    "rule_id": "PYTEST-257",
+                    "severity": "high",
+                    "title": "C" * (MAX_TITLE_LENGTH + 1),
+                    "message": "Over-limit title should be rejected by contract validation.",
+                    "file_path": "tests/test_titles.py",
+                    "line": 30,
+                }
+            ],
+            "completed_at": _utc_iso(),
+        },
+        headers=runner_headers,
+    )
+    assert over_submit.status_code == 422
+    assert over_submit.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_unowned_run_idor_and_workspace_unauth_protection(
+    app_factory, db_engine, runner_headers: dict[str, str]
+) -> None:
+    """Enforce ownership consistently across all run and finding endpoints (P0.2.1)."""
+    app = app_factory(auth_required=False)
+    _, user_a_headers, _ = _auth_headers_for(
+        email="usera@example.com", display_name="User A"
+    )
+    _, user_b_headers, _ = _auth_headers_for(
+        email="userb@example.com", display_name="User B"
+    )
+
+    with TestClient(app) as local_client:
+        # 1. Create an unowned, workspace-less completed run (dev-mode anonymous run).
+        unowned_completed_id = _complete_run_with_findings(
+            local_client,
+            runner_headers,
+            commit_sha="1" * 40,
+            user_headers=None,
+            test_outcome="failed",
+        )
+        unowned_findings = local_client.get(
+            f"/api/v1/runs/{unowned_completed_id}/findings"
+        ).json()["items"]
+        unowned_finding_id = unowned_findings[0]["finding_id"]
+
+        # Create an unowned, workspace-less queued run for cancel tests.
+        queued_unowned_resp = local_client.post(
+            "/api/v1/runs",
+            json=_sample_run_payload(commit_sha="2" * 40),
+        )
+        assert queued_unowned_resp.status_code == 201
+        unowned_queued_id = UUID(queued_unowned_resp.json()["run_id"])
+
+        # Authenticated User A cannot read, cancel, or triage findings on unowned runs.
+        assert local_client.get(f"/api/v1/runs/{unowned_completed_id}", headers=user_a_headers).status_code == 403
+        assert local_client.get(f"/api/v1/runs/{unowned_completed_id}/results", headers=user_a_headers).status_code == 403
+        assert local_client.get(f"/api/v1/runs/{unowned_completed_id}/findings", headers=user_a_headers).status_code == 403
+        assert local_client.get(f"/api/v1/runs/{unowned_completed_id}/ai-analysis", headers=user_a_headers).status_code == 403
+        assert local_client.post(f"/api/v1/runs/{unowned_queued_id}/cancel", headers=user_a_headers).status_code == 403
+        assert (
+            local_client.patch(
+                f"/api/v1/findings/{unowned_finding_id}",
+                json={"status": "dismissed"},
+                headers=user_a_headers,
+            ).status_code
+            == 403
+        )
+
+        # Dev-mode unauthenticated access to unowned, workspace-less runs still works.
+        assert local_client.get(f"/api/v1/runs/{unowned_completed_id}").status_code == 200
+        assert local_client.get(f"/api/v1/runs/{unowned_completed_id}/results").status_code == 200
+        assert local_client.get(f"/api/v1/runs/{unowned_completed_id}/findings").status_code == 200
+        assert local_client.get(f"/api/v1/runs/{unowned_completed_id}/ai-analysis").status_code == 200
+        assert (
+            local_client.patch(
+                f"/api/v1/findings/{unowned_finding_id}",
+                json={"status": "accepted"},
+            ).status_code
+            == 200
+        )
+        assert local_client.post(f"/api/v1/runs/{unowned_queued_id}/cancel").status_code == 200
+
+        # 2. Unowned workspace-linked run: unauthenticated access must be rejected (401).
+        ws_id = _seed_workspace(db_engine)
+        now = datetime.now(timezone.utc)
+        ws_completed_id = uuid4()
+        ws_finding_id = uuid4()
+        ws_queued_id = uuid4()
+        with Session(db_engine) as session:
+            session.add(
+                VerificationRun(
+                    id=ws_completed_id,
+                    workspace_id=ws_id,
+                    owner_user_id=None,
+                    repo_url="https://github.com/org/repo",
+                    commit_sha="3" * 40,
+                    request_fingerprint="a" * 64,
+                    job_status="completed",
+                    test_outcome="failed",
+                    completed_at=now,
+                )
+            )
+            session.add(
+                RunResult(
+                    run_id=ws_completed_id,
+                    runner_id="runner-ws-unauth",
+                    commit_sha="3" * 40,
+                    job_status="completed",
+                    test_outcome="failed",
+                    checks=[],
+                    findings=[
+                        {
+                            "finding_id": str(ws_finding_id),
+                            "rule_id": "PYTEST-WS",
+                            "severity": "medium",
+                            "title": "Workspace-linked unowned finding",
+                            "message": "Should not be accessible anonymously.",
+                            "file_path": "tests/test_ws.py",
+                            "line": 5,
+                        }
+                    ],
+                    submission_digest="b" * 64,
+                    completed_at=now,
+                    received_at=now,
+                )
+            )
+            session.add(
+                FindingRecord(
+                    id=ws_finding_id,
+                    run_id=ws_completed_id,
+                    rule_id="PYTEST-WS",
+                    severity="medium",
+                    title="Workspace-linked unowned finding",
+                    message="Should not be accessible anonymously.",
+                    file_path="tests/test_ws.py",
+                    line=5,
+                    status="open",
+                    source="runner",
+                    is_ai_generated=False,
+                    verified_fact=True,
+                )
+            )
+            session.add(
+                RunAiAnalysis(
+                    run_id=ws_completed_id,
+                    analysis_status="skipped",
+                    provider="noop",
+                    summary="Skipped",
+                    verified_facts=[],
+                    rejected_ungrounded_count=0,
+                )
+            )
+            session.commit()
+
+        assert local_client.get(f"/api/v1/runs/{ws_completed_id}").status_code == 401
+        assert local_client.get(f"/api/v1/runs/{ws_completed_id}/results").status_code == 401
+        assert local_client.get(f"/api/v1/runs/{ws_completed_id}/findings").status_code == 401
+        assert local_client.get(f"/api/v1/runs/{ws_completed_id}/ai-analysis").status_code == 401
+        assert (
+            local_client.patch(
+                f"/api/v1/findings/{ws_finding_id}",
+                json={"status": "dismissed"},
+            ).status_code
+            == 401
+        )
+
+        # 3. User B owned run: User A is rejected (403) while User B retains full access.
+        user_b_run_id = _complete_run_with_findings(
+            local_client,
+            runner_headers,
+            commit_sha="5" * 40,
+            user_headers=user_b_headers,
+            test_outcome="failed",
+        )
+        user_b_queued_resp = local_client.post(
+            "/api/v1/runs",
+            json=_sample_run_payload(commit_sha="6" * 40),
+            headers=user_b_headers,
+        )
+        assert user_b_queued_resp.status_code == 201
+        user_b_queued_id = UUID(user_b_queued_resp.json()["run_id"])
+        user_b_finding_id = local_client.get(
+            f"/api/v1/runs/{user_b_run_id}/findings",
+            headers=user_b_headers,
+        ).json()["items"][0]["finding_id"]
+
+        assert local_client.get(f"/api/v1/runs/{user_b_run_id}", headers=user_a_headers).status_code == 403
+        assert local_client.get(f"/api/v1/runs/{user_b_run_id}/results", headers=user_a_headers).status_code == 403
+        assert local_client.get(f"/api/v1/runs/{user_b_run_id}/findings", headers=user_a_headers).status_code == 403
+        assert local_client.get(f"/api/v1/runs/{user_b_run_id}/ai-analysis", headers=user_a_headers).status_code == 403
+        assert local_client.post(f"/api/v1/runs/{user_b_queued_id}/cancel", headers=user_a_headers).status_code == 403
+        assert (
+            local_client.patch(
+                f"/api/v1/findings/{user_b_finding_id}",
+                json={"status": "dismissed"},
+                headers=user_a_headers,
+            ).status_code
+            == 403
+        )
+
+        # Legitimate owner User B access works across all endpoints.
+        assert local_client.get(f"/api/v1/runs/{user_b_run_id}", headers=user_b_headers).status_code == 200
+        assert local_client.get(f"/api/v1/runs/{user_b_run_id}/results", headers=user_b_headers).status_code == 200
+        assert local_client.get(f"/api/v1/runs/{user_b_run_id}/findings", headers=user_b_headers).status_code == 200
+        assert local_client.get(f"/api/v1/runs/{user_b_run_id}/ai-analysis", headers=user_b_headers).status_code == 200
+        assert (
+            local_client.patch(
+                f"/api/v1/findings/{user_b_finding_id}",
+                json={"status": "accepted"},
+                headers=user_b_headers,
+            ).status_code
+            == 200
+        )
+        assert local_client.post(f"/api/v1/runs/{user_b_queued_id}/cancel", headers=user_b_headers).status_code == 200
+
+        # Queued workspace-linked unowned run cannot be cancelled anonymously.
+        with Session(db_engine) as session:
+            session.add(
+                VerificationRun(
+                    id=ws_queued_id,
+                    workspace_id=ws_id,
+                    owner_user_id=None,
+                    repo_url="https://github.com/org/repo",
+                    commit_sha="4" * 40,
+                    request_fingerprint="c" * 64,
+                    job_status="queued",
+                    test_outcome="not_run",
+                )
+            )
+            session.commit()
+        assert local_client.post(f"/api/v1/runs/{ws_queued_id}/cancel").status_code == 401
+
+    # 4. When auth_required=True, fail-closed blocks unauthenticated AND User A on unowned runs.
+    strict_app = app_factory(auth_required=True)
+    with TestClient(strict_app) as strict_client:
+        # Insert an unowned run directly in DB so strict auth_required=True can be tested on it.
+        from app.db.models import VerificationRun as _VR
+
+        with strict_app.state.session_factory() as session:
+            unowned_row = _VR(
+                repo_url="https://github.com/org/repo",
+                commit_sha="7" * 40,
+                request_fingerprint="f" * 64,
+            )
+            session.add(unowned_row)
+            session.commit()
+            strict_unowned_id = unowned_row.id
+
+        assert strict_client.get(f"/api/v1/runs/{strict_unowned_id}").status_code == 401
+        assert strict_client.get(f"/api/v1/runs/{strict_unowned_id}", headers=user_a_headers).status_code == 403
+        assert strict_client.post(f"/api/v1/runs/{strict_unowned_id}/cancel", headers=user_a_headers).status_code == 403
+
+
+def test_list_runs_anonymous_excludes_workspace_and_owned_runs(
+    app_factory, db_engine
+) -> None:
+    """Anonymous dev-mode listing only includes unowned, workspace-less runs (P0.2.1)."""
+    app = app_factory(auth_required=False)
+    _, user_a_headers, _ = _auth_headers_for(
+        email="list-a@example.com", display_name="List User A"
+    )
+    _, user_b_headers, _ = _auth_headers_for(
+        email="list-b@example.com", display_name="List User B"
+    )
+    ws_id = _seed_workspace(db_engine)
+    ws_unowned_id = uuid4()
+
+    with TestClient(app) as local_client:
+        # 1. Unowned, workspace-less run (should appear in anonymous listing).
+        public_unowned_id = local_client.post(
+            "/api/v1/runs",
+            json=_sample_run_payload(commit_sha="a" * 40),
+        ).json()["run_id"]
+
+        # 2. Pre-existing unowned, workspace-linked run (must NOT appear in anonymous listing).
+        with Session(db_engine) as session:
+            session.add(
+                VerificationRun(
+                    id=ws_unowned_id,
+                    workspace_id=ws_id,
+                    owner_user_id=None,
+                    repo_url="https://github.com/org/repo",
+                    commit_sha="b" * 40,
+                    request_fingerprint="d" * 64,
+                )
+            )
+            session.commit()
+
+        # 3. Authenticated User A and User B runs (must NOT appear in anonymous or cross-user listings).
+        user_a_run_id = local_client.post(
+            "/api/v1/runs",
+            json=_sample_run_payload(commit_sha="c" * 40),
+            headers=user_a_headers,
+        ).json()["run_id"]
+        user_b_run_id = local_client.post(
+            "/api/v1/runs",
+            json=_sample_run_payload(commit_sha="d" * 40),
+            headers=user_b_headers,
+        ).json()["run_id"]
+
+        anon_list = local_client.get("/api/v1/runs")
+        assert anon_list.status_code == 200
+        anon_ids = [item["run_id"] for item in anon_list.json()["items"]]
+        assert anon_ids == [public_unowned_id]
+        assert anon_list.json()["total"] == 1
+        assert str(ws_unowned_id) not in anon_ids
+        assert user_a_run_id not in anon_ids
+        assert user_b_run_id not in anon_ids
+
+        # Explicit workspace_id filter must be rejected anonymously (401).
+        anon_ws_filtered = local_client.get(f"/api/v1/runs?workspace_id={ws_id}")
+        assert anon_ws_filtered.status_code == 401
+
+        # Authenticated users see strictly their own runs.
+        user_a_list = local_client.get("/api/v1/runs", headers=user_a_headers)
+        assert user_a_list.status_code == 200
+        assert [item["run_id"] for item in user_a_list.json()["items"]] == [user_a_run_id]
+        assert user_a_list.json()["total"] == 1
+
+        user_b_list = local_client.get("/api/v1/runs", headers=user_b_headers)
+        assert user_b_list.status_code == 200
+        assert [item["run_id"] for item in user_b_list.json()["items"]] == [user_b_run_id]
+        assert user_b_list.json()["total"] == 1
+
+    # Strict auth_required=True continues to reject anonymous listing.
+    strict_app = app_factory(auth_required=True)
+    with TestClient(strict_app) as strict_client:
+        assert strict_client.get("/api/v1/runs").status_code == 401
+
+
+def test_workspace_ownership_enforcement_and_oauth_validation(
+    app_factory, db_engine
+) -> None:
+    """Enforce DB-backed Workspace.owner_user_id checks on create_run and list_runs (P0.2.2)."""
+    app = app_factory(auth_required=False)
+    user_a_id = uuid4()
+    user_b_id = uuid4()
+    ws_a_id = _seed_workspace(
+        db_engine,
+        owner_user_id=user_a_id,
+        owner_email="ws-a@example.com",
+        owner_name="WS User A",
+    )
+    ws_a_second_id = _seed_workspace(
+        db_engine,
+        owner_user_id=user_a_id,
+        owner_email="ws-a@example.com",
+        owner_name="WS User A",
+    )
+    ws_b_id = _seed_workspace(
+        db_engine,
+        owner_user_id=user_b_id,
+        owner_email="ws-b@example.com",
+        owner_name="WS User B",
+    )
+    ws_unowned_id = _seed_workspace(db_engine, owner_user_id=None)
+    nonexistent_ws_id = uuid4()
+
+    # OAuth-style tokens omit workspace_id claim (workspace_id=None).
+    _, oauth_a_headers, _ = _auth_headers_for(
+        user_id=user_a_id,
+        email="ws-a@example.com",
+        display_name="WS User A",
+        workspace_id=None,
+    )
+    # Token-pinned User A carries workspace_id=ws_a_id.
+    _, pinned_a_headers, _ = _auth_headers_for(
+        user_id=user_a_id,
+        email="ws-a@example.com",
+        display_name="WS User A",
+        workspace_id=ws_a_id,
+    )
+    # Tampered/unverified JWT workspace claims.
+    _, fake_ws_b_headers, _ = _auth_headers_for(
+        user_id=user_a_id,
+        email="ws-a@example.com",
+        display_name="WS User A",
+        workspace_id=ws_b_id,
+    )
+    _, missing_ws_claim_headers, _ = _auth_headers_for(
+        user_id=user_a_id,
+        email="ws-a@example.com",
+        display_name="WS User A",
+        workspace_id=nonexistent_ws_id,
+    )
+
+    with TestClient(app) as local_client:
+        # 1. Anonymous workspace attachment & query rejected with 401.
+        assert (
+            local_client.post(
+                "/api/v1/runs",
+                json=_sample_run_payload(commit_sha="1" * 40, workspace_id=str(ws_a_id)),
+            ).status_code
+            == 401
+        )
+        assert local_client.get(f"/api/v1/runs?workspace_id={ws_a_id}").status_code == 401
+
+        # 2. Nonexistent workspace rejected with 404 on create and list.
+        assert (
+            local_client.post(
+                "/api/v1/runs",
+                json=_sample_run_payload(
+                    commit_sha="2" * 40, workspace_id=str(nonexistent_ws_id)
+                ),
+                headers=oauth_a_headers,
+            ).status_code
+            == 404
+        )
+        assert (
+            local_client.get(
+                f"/api/v1/runs?workspace_id={nonexistent_ws_id}",
+                headers=oauth_a_headers,
+            ).status_code
+            == 404
+        )
+
+        # 3. User A (both pinned and OAuth-style workspace_id=None) cannot attach or query User B's or unowned workspace -> 403.
+        for hdrs in (pinned_a_headers, oauth_a_headers):
+            for forbidden_ws in (ws_b_id, ws_unowned_id):
+                assert (
+                    local_client.post(
+                        "/api/v1/runs",
+                        json=_sample_run_payload(
+                            commit_sha="3" * 40, workspace_id=str(forbidden_ws)
+                        ),
+                        headers=hdrs,
+                    ).status_code
+                    == 403
+                )
+                assert (
+                    local_client.get(
+                        f"/api/v1/runs?workspace_id={forbidden_ws}",
+                        headers=hdrs,
+                    ).status_code
+                    == 403
+                )
+
+        # Token pinned to ws_a_id cannot attach or query ws_a_second_id even if owned by User A.
+        assert (
+            local_client.post(
+                "/api/v1/runs",
+                json=_sample_run_payload(
+                    commit_sha="4" * 40, workspace_id=str(ws_a_second_id)
+                ),
+                headers=pinned_a_headers,
+            ).status_code
+            == 403
+        )
+        assert (
+            local_client.get(
+                f"/api/v1/runs?workspace_id={ws_a_second_id}",
+                headers=pinned_a_headers,
+            ).status_code
+            == 403
+        )
+
+        # 4. Inherited JWT workspace_id claims without explicit payload.workspace_id must be validated against DB.
+        assert (
+            local_client.post(
+                "/api/v1/runs",
+                json=_sample_run_payload(commit_sha="5" * 40),
+                headers=fake_ws_b_headers,
+            ).status_code
+            == 403
+        )
+        assert (
+            local_client.post(
+                "/api/v1/runs",
+                json=_sample_run_payload(commit_sha="6" * 40),
+                headers=missing_ws_claim_headers,
+            ).status_code
+            == 404
+        )
+
+        # 5. User A attaches runs to their own workspaces and lists strictly runs in that workspace.
+        run_ws_a_resp = local_client.post(
+            "/api/v1/runs",
+            json=_sample_run_payload(commit_sha="7" * 40, workspace_id=str(ws_a_id)),
+            headers=oauth_a_headers,
+        )
+        assert run_ws_a_resp.status_code == 201
+        run_ws_a_id = run_ws_a_resp.json()["run_id"]
+
+        run_ws_a2_resp = local_client.post(
+            "/api/v1/runs",
+            json=_sample_run_payload(
+                commit_sha="8" * 40, workspace_id=str(ws_a_second_id)
+            ),
+            headers=oauth_a_headers,
+        )
+        assert run_ws_a2_resp.status_code == 201
+        run_ws_a2_id = run_ws_a2_resp.json()["run_id"]
+
+        run_no_ws_resp = local_client.post(
+            "/api/v1/runs",
+            json=_sample_run_payload(commit_sha="9" * 40),
+            headers=oauth_a_headers,
+        )
+        assert run_no_ws_resp.status_code == 201
+        run_no_ws_id = run_no_ws_resp.json()["run_id"]
+
+        ws_a_list = local_client.get(
+            f"/api/v1/runs?workspace_id={ws_a_id}", headers=oauth_a_headers
+        )
+        assert ws_a_list.status_code == 200
+        assert [item["run_id"] for item in ws_a_list.json()["items"]] == [run_ws_a_id]
+        assert ws_a_list.json()["total"] == 1
+        assert run_ws_a2_id not in [item["run_id"] for item in ws_a_list.json()["items"]]
+        assert run_no_ws_id not in [item["run_id"] for item in ws_a_list.json()["items"]]

@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import AuthenticatedPrincipal, enforce_run_ownership
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnauthorizedError
-from app.db.models import RunResult, User, VerificationRun, utc_now
+from app.db.models import RunResult, User, VerificationRun, Workspace, utc_now
 from app.schemas import RunListResponse
 
 
@@ -109,6 +109,38 @@ def _to_status_response(run: VerificationRun) -> RunStatusResponse:
     )
 
 
+def _authorize_workspace(
+    db: Session,
+    *,
+    workspace_id: UUID,
+    principal: Optional[AuthenticatedPrincipal],
+    action: str,
+) -> Workspace:
+    """Verify workspace existence and ownership against PostgreSQL."""
+    if principal is None:
+        raise UnauthorizedError(
+            f"Authentication is required to {action} runs in a workspace."
+        )
+
+    workspace = db.execute(
+        select(Workspace).where(Workspace.id == workspace_id)
+    ).scalar_one_or_none()
+    if workspace is None:
+        raise NotFoundError(f"Workspace {workspace_id} was not found.")
+
+    if workspace.owner_user_id is None or workspace.owner_user_id != principal.user_id:
+        raise ForbiddenError(
+            "You do not have permission to access this workspace."
+        )
+
+    if principal.workspace_id is not None and workspace.id != principal.workspace_id:
+        raise ForbiddenError(
+            "You do not have permission to access runs in this workspace."
+        )
+
+    return workspace
+
+
 def create_run(
     db: Session,
     payload: RunCreateRequest,
@@ -116,19 +148,23 @@ def create_run(
     owner: Optional[AuthenticatedPrincipal] = None,
 ) -> tuple[RunCreateResponse, bool]:
     """Create a persistent verification run or replay an idempotent creation."""
-    if (
-        owner is not None
-        and payload.workspace_id is not None
-        and owner.workspace_id is not None
-        and payload.workspace_id != owner.workspace_id
-    ):
-        raise ForbiddenError(
-            "You do not have permission to create runs in that workspace."
+    effective_workspace_id: Optional[UUID] = None
+    if payload.workspace_id is not None:
+        workspace = _authorize_workspace(
+            db,
+            workspace_id=payload.workspace_id,
+            principal=owner,
+            action="create",
         )
-
-    effective_workspace_id = payload.workspace_id or (
-        owner.workspace_id if owner is not None else None
-    )
+        effective_workspace_id = workspace.id
+    elif owner is not None and owner.workspace_id is not None:
+        workspace = _authorize_workspace(
+            db,
+            workspace_id=owner.workspace_id,
+            principal=owner,
+            action="create",
+        )
+        effective_workspace_id = workspace.id
 
     fingerprint_data = payload.model_dump(
         mode="json", exclude={"idempotency_key"}
@@ -229,8 +265,9 @@ def list_runs(
         if principal.workspace_id is not None:
             filters.append(VerificationRun.workspace_id == principal.workspace_id)
     elif not auth_required:
-        # Anonymous listing in demo/dev mode only exposes unowned runs, never private user runs.
+        # Anonymous listing in demo/dev mode only exposes unowned, workspace-less runs.
         filters.append(VerificationRun.owner_user_id.is_(None))
+        filters.append(VerificationRun.workspace_id.is_(None))
     else:
         raise UnauthorizedError("Authentication is required to list verification runs.")
 
@@ -243,15 +280,13 @@ def list_runs(
     if commit_sha:
         filters.append(VerificationRun.commit_sha == commit_sha.strip().lower())
     if workspace_id is not None:
-        if (
-            principal is not None
-            and principal.workspace_id is not None
-            and workspace_id != principal.workspace_id
-        ):
-            raise ForbiddenError(
-                "You do not have permission to list runs in that workspace."
-            )
-        filters.append(VerificationRun.workspace_id == workspace_id)
+        authorized_workspace = _authorize_workspace(
+            db,
+            workspace_id=workspace_id,
+            principal=principal,
+            action="list",
+        )
+        filters.append(VerificationRun.workspace_id == authorized_workspace.id)
 
     total_stmt = select(func.count()).select_from(VerificationRun).where(*filters)
     total = int(db.execute(total_stmt).scalar_one())

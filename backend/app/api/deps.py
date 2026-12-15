@@ -144,13 +144,17 @@ def enforce_run_ownership(
 ) -> None:
     """Verify the caller is allowed to read or mutate the target VerificationRun."""
     if principal is None:
-        if auth_required or run.owner_user_id is not None:
+        if (
+            auth_required
+            or run.owner_user_id is not None
+            or run.workspace_id is not None
+        ):
             raise UnauthorizedError(
                 "Authentication is required to access this verification run."
             )
         return
 
-    if run.owner_user_id is not None and run.owner_user_id != principal.user_id:
+    if run.owner_user_id is None or run.owner_user_id != principal.user_id:
         raise ForbiddenError(
             "You do not have permission to access this verification run."
         )

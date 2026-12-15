@@ -124,9 +124,11 @@ class VerificationRun(Base):
     id: Mapped[UUID] = mapped_column(
         UUID_TYPE, primary_key=True, default=uuid4
     )
-    # Logical reference to workspaces.id for future multi-tenant enforcement.
     workspace_id: Mapped[Optional[UUID]] = mapped_column(
-        UUID_TYPE, nullable=True, index=True
+        UUID_TYPE,
+        ForeignKey("workspaces.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
     owner_user_id: Mapped[Optional[UUID]] = mapped_column(
         UUID_TYPE,
@@ -226,7 +228,7 @@ class FindingRecord(Base):
     )
     rule_id: Mapped[str] = mapped_column(String(128), nullable=False)
     severity: Mapped[str] = mapped_column(String(32), nullable=False)
-    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    title: Mapped[str] = mapped_column(String(256), nullable=False)
     message: Mapped[str] = mapped_column(String(2000), nullable=False)
     file_path: Mapped[str] = mapped_column(String(512), nullable=False)
     line: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
