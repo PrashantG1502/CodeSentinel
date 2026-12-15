@@ -7,6 +7,12 @@ from .config import (
     normalize_model_name,
     validate_base_url,
 )
+from .run_adapter import (
+    InsufficientDiagnosticEvidenceError,
+    RunAdapterError,
+    RunIneligibleError,
+    build_failure_analysis_request,
+)
 from .sanitizer import ContextBounds
 from .schemas import (
     AnalysisError,
@@ -35,10 +41,14 @@ __all__ = [
     "FailureAnalysisResponse",
     "FailureAnalysisService",
     "GeminiConfig",
+    "InsufficientDiagnosticEvidenceError",
     "RequestValidationError",
+    "RunAdapterError",
+    "RunIneligibleError",
     "SuggestedFix",
     "analyze_failure",
     "analyze_failure_dict",
+    "build_failure_analysis_request",
     "normalize_model_name",
     "validate_base_url",
     "validate_relative_patch_path",
