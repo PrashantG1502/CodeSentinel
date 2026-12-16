@@ -64,12 +64,29 @@ Schema tables created:
 
 ---
 
-## 4. Running the API Server
+## 4. Configuration Diagnostics & Running the API Server
 
-From `CodeSentinel/backend/`:
+Environment loading is CWD-independent with precedence:
+1. Shell / process environment variables (`$env:DATABASE_URL`, etc.)
+2. `backend\.env`
+3. Repository root `.env.local`
+4. Repository root `.env`
 
-```bash
-uvicorn app.main:app --host 0.0.0.0 --port 3001 --reload
+Safe non-secret configuration and database check (Windows PowerShell, from repo root or `backend\`):
+
+```powershell
+# From repo root:
+.\.venv\Scripts\python.exe -m app.core.config --check-db
+```
+
+Run the API server from repo root or `backend\`:
+
+```powershell
+# From repo root:
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 3001
+
+# Or from backend\:
+..\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 3001
 ```
 
 Interactive OpenAPI docs: `http://localhost:3001/docs`
@@ -103,12 +120,23 @@ Interactive OpenAPI docs: `http://localhost:3001/docs`
 
 ---
 
-## 6. Running Tests
+## 6. Running Tests (Windows PowerShell)
 
-```bash
-cd CodeSentinel/backend
-pytest -v
+**Ordinary backend test suite (uses isolated SQLite fallback when `TEST_DATABASE_URL` is unset):**
+
+```powershell
+# From repo root (or inside backend\ using ..\.venv\Scripts\python.exe -m pytest tests -v):
+.\.venv\Scripts\python.exe -m pytest backend\tests -v
 ```
 
-- If `TEST_DATABASE_URL` is set and reachable within 5 seconds, Alembic migrations and all integration tests (including live `FOR UPDATE SKIP LOCKED` concurrency tests) run against that PostgreSQL database.
+**PostgreSQL integration tests (must point `TEST_DATABASE_URL` to a dedicated test database — never the application database):**
+
+```powershell
+$env:TEST_DATABASE_URL = "postgresql+psycopg://postgres:your-test-password@localhost:5432/codesentinel_test"
+.\.venv\Scripts\python.exe -m pytest backend\tests -v
+Remove-Item Env:TEST_DATABASE_URL
+```
+
+- If `TEST_DATABASE_URL` is set and distinct from the application `DATABASE_URL`, Alembic migrations and live `FOR UPDATE SKIP LOCKED` / PostgreSQL integration tests run against that test database.
+- If `TEST_DATABASE_URL` matches the application database, `conftest.py` refuses to run destructive fixtures (`TRUNCATE` / Alembic downgrade).
 - Otherwise, PostgreSQL-only live tests (`@pytest.mark.postgres`) skip with the exact diagnostic reason, offline Alembic PostgreSQL DDL and `FOR UPDATE SKIP LOCKED` SQL compilation tests run via mocks/dialect compilation, and API/lifecycle/auth/idempotency tests execute against an isolated SQLite fallback.

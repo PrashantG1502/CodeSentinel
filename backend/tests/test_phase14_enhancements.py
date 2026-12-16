@@ -19,12 +19,13 @@ from codesentinel_contracts import (
 from codesentinel_contracts.limits import MAX_TITLE_LENGTH
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.security import create_access_token
 from app.db.models import FindingRecord, RunAiAnalysis, RunResult, User, VerificationRun, Workspace
 from app.db.session import build_session_factory
-from app.services import ai_service, runner_service
+from app.services import ai_service, findings_service, runner_service
 from backend.tests.conftest import BACKEND_ROOT, JWT_TEST_SECRET
 
 
@@ -355,6 +356,228 @@ def test_background_ai_analysis_preserves_verified_facts_and_handles_errors(
         assert "RuntimeError" in ai_degraded.json()["diagnostic_note"]
 
 
+def test_background_ai_persistence_failure_preserves_results_and_reports_status(
+    app_factory, runner_headers: dict[str, str], monkeypatch, caplog
+) -> None:
+    """AI persistence failures roll back safely, preserve runner facts, and report failed status."""
+
+    class _FakeAnalyzer:
+        def __init__(self) -> None:
+            self.settings = AiSettings(AI_PROVIDER="openai", AI_MODEL="demo-model")
+
+        def analyze(self, results: RunResultsResponse) -> AiAnalysisReport:
+            return AiAnalysisReport(
+                run_id=results.run_id,
+                commit_sha=results.commit_sha,
+                job_status=results.job_status,
+                test_outcome=results.test_outcome,
+                analysis_status="completed",
+                provider="openai",
+                model="demo-model",
+                summary="[AI Suggestion] Verify login status assertion.",
+                verified_facts=[
+                    VerifiedFact(
+                        source="check",
+                        summary="pytest reported failed outcome",
+                        evidence="tests/test_auth.py reported failed status in runner output.",
+                        file_path="tests/test_auth.py",
+                        line=18,
+                    )
+                ],
+                findings=[
+                    Finding(
+                        finding_id=uuid4(),
+                        rule_id="AI-AUTH-HINT",
+                        severity=FindingSeverity.MEDIUM,
+                        title="[AI Suggestion] Check HTTP status",
+                        message="Logs show 401 vs 200 in tests/test_auth.py.",
+                        file_path="tests/test_auth.py",
+                        line=18,
+                        suggestion="Ensure test user token fixture is passed.",
+                        category="ai-suggestion",
+                    )
+                ],
+                rejected_ungrounded_count=0,
+            )
+
+    secret_token = "sk-test-secret-leak-check-1234567890"
+    real_persist = findings_service.persist_ai_analysis
+
+    def _failing_persist(db, *, run_id, report, now=None):
+        # Stage an uncommitted AI row to verify rollback clears partial writes cleanly.
+        db.add(
+            RunAiAnalysis(
+                run_id=run_id,
+                analysis_status="completed",
+                provider=report.provider,
+                model=report.model,
+                summary="Uncommitted partial row",
+                verified_facts=[],
+                rejected_ungrounded_count=0,
+            )
+        )
+        raise SQLAlchemyError(f"DB write failed with Bearer {secret_token}")
+
+    monkeypatch.setattr(ai_service, "ResultsAnalyzer", lambda settings=None: _FakeAnalyzer())
+    monkeypatch.setattr(findings_service, "persist_ai_analysis", _failing_persist)
+
+    app = app_factory(ai_enabled=True)
+    with TestClient(app) as local_client:
+        with caplog.at_level("WARNING"):
+            run_id = _complete_run_with_findings(
+                local_client, runner_headers, commit_sha="a" * 40, test_outcome="failed"
+            )
+
+        # Genuinely pending queued run has no AI analysis yet (404).
+        pending_resp = local_client.post(
+            "/api/v1/runs",
+            json=_sample_run_payload(commit_sha="9" * 40),
+        )
+        assert pending_resp.status_code == 201
+        pending_run_id = pending_resp.json()["run_id"]
+        assert local_client.get(f"/api/v1/runs/{pending_run_id}/ai-analysis").status_code == 404
+        assert local_client.post(f"/api/v1/runs/{pending_run_id}/cancel").status_code == 200
+
+        # Committed run status, runner results, and runner findings remain intact.
+        status_resp = local_client.get(f"/api/v1/runs/{run_id}")
+        assert status_resp.status_code == 200
+        assert status_resp.json()["job_status"] == "completed"
+        assert status_resp.json()["test_outcome"] == "failed"
+
+        results_resp = local_client.get(f"/api/v1/runs/{run_id}/results")
+        assert results_resp.status_code == 200
+        assert len(results_resp.json()["findings"]) == 1
+        assert results_resp.json()["findings"][0]["rule_id"] == "PYTEST-ASSERT"
+
+        findings_resp = local_client.get(f"/api/v1/runs/{run_id}/findings")
+        assert findings_resp.status_code == 200
+        assert findings_resp.json()["total"] == 1
+        assert findings_resp.json()["items"][0]["source"] == "runner"
+        assert findings_resp.json()["items"][0]["verified_fact"] is True
+
+        # Persistence failure is distinguishable from pending (404) and provider degraded ("degraded").
+        ai_resp = local_client.get(f"/api/v1/runs/{run_id}/ai-analysis")
+        assert ai_resp.status_code == 200
+        ai_data = ai_resp.json()
+        assert ai_data["analysis_status"] == "failed"
+        assert ai_data["ai_findings"] == []
+        assert len(ai_data["verified_facts"]) == 1
+        assert "SQLAlchemyError" in (ai_data["diagnostic_note"] or "")
+        assert secret_token not in (ai_data["diagnostic_note"] or "")
+
+        # Diagnostic warning logged without exposing the secret token.
+        joined_logs = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert str(run_id) in joined_logs
+        assert "SQLAlchemyError" in joined_logs
+        assert secret_token not in joined_logs
+
+        # If fallback failure-marker persistence also fails, stay honest (404) and do not crash.
+        def _failing_fallback(*args, **kwargs):
+            raise SQLAlchemyError("Database unreachable")
+
+        monkeypatch.setattr(findings_service, "persist_ai_analysis_failure", _failing_fallback)
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            run_id_total_fail = _complete_run_with_findings(
+                local_client, runner_headers, commit_sha="b" * 40, test_outcome="failed"
+            )
+
+        assert local_client.get(f"/api/v1/runs/{run_id_total_fail}").json()["job_status"] == "completed"
+        assert len(local_client.get(f"/api/v1/runs/{run_id_total_fail}/findings").json()["items"]) == 1
+        assert local_client.get(f"/api/v1/runs/{run_id_total_fail}/ai-analysis").status_code == 404
+        fallback_logs = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert "could not be persisted" in fallback_logs
+
+    monkeypatch.setattr(findings_service, "persist_ai_analysis", real_persist)
+
+
+def test_ai_persistence_failure_does_not_overwrite_existing_analysis(
+    app_factory, db_engine, runner_headers: dict[str, str], monkeypatch
+) -> None:
+    """A subsequent persistence failure must preserve any previously persisted AI analysis."""
+
+    class _InitialAnalyzer:
+        def __init__(self) -> None:
+            self.settings = AiSettings(AI_PROVIDER="openai", AI_MODEL="demo-model")
+
+        def analyze(self, results: RunResultsResponse) -> AiAnalysisReport:
+            return AiAnalysisReport(
+                run_id=results.run_id,
+                commit_sha=results.commit_sha,
+                job_status=results.job_status,
+                test_outcome=results.test_outcome,
+                analysis_status="completed",
+                provider="openai",
+                model="demo-model",
+                summary="Initial grounded analysis.",
+                verified_facts=[
+                    VerifiedFact(
+                        source="check",
+                        summary="pytest failed",
+                        evidence="tests/test_auth.py failed",
+                        file_path="tests/test_auth.py",
+                        line=18,
+                    )
+                ],
+                findings=[
+                    Finding(
+                        finding_id=uuid4(),
+                        rule_id="AI-INITIAL-HINT",
+                        severity=FindingSeverity.MEDIUM,
+                        title="[AI Suggestion] Initial hint",
+                        message="Observed assertion mismatch.",
+                        file_path="tests/test_auth.py",
+                        line=18,
+                        suggestion="Check expected status code.",
+                        category="ai-suggestion",
+                    )
+                ],
+                rejected_ungrounded_count=1,
+                diagnostic_note="Initial diagnostic note.",
+            )
+
+    monkeypatch.setattr(ai_service, "ResultsAnalyzer", lambda settings=None: _InitialAnalyzer())
+    app = app_factory(ai_enabled=True)
+    with TestClient(app) as local_client:
+        run_id = _complete_run_with_findings(
+            local_client, runner_headers, commit_sha="c" * 40, test_outcome="failed"
+        )
+
+        before_resp = local_client.get(f"/api/v1/runs/{run_id}/ai-analysis")
+        assert before_resp.status_code == 200
+        before = before_resp.json()
+        assert before["analysis_status"] == "completed"
+        assert len(before["ai_findings"]) == 1
+
+        # Direct call to persist_ai_analysis_failure must leave the existing record untouched.
+        with Session(db_engine) as session:
+            findings_service.persist_ai_analysis_failure(
+                session,
+                run_id=run_id,
+                provider="noop",
+                model="fallback-model",
+                diagnostic_note="Should not overwrite existing analysis.",
+                verified_facts=[],
+                now=datetime.now(timezone.utc) + timedelta(minutes=5),
+            )
+
+        # Retry via run_ai_analysis_on_session whose persist_ai_analysis fails must also preserve it.
+        def _failing_retry_persist(*args, **kwargs):
+            raise SQLAlchemyError("Retry write failed")
+
+        monkeypatch.setattr(findings_service, "persist_ai_analysis", _failing_retry_persist)
+        with Session(db_engine) as session:
+            retry_result = ai_service.run_ai_analysis_on_session(
+                session, run_id=run_id, analyzer=_InitialAnalyzer()
+            )
+            assert retry_result is None
+
+        after_resp = local_client.get(f"/api/v1/runs/{run_id}/ai-analysis")
+        assert after_resp.status_code == 200
+        after = after_resp.json()
+        assert after == before
+
+
 def _seed_workspace(
     db_engine,
     *,
@@ -586,7 +809,7 @@ def test_rate_limiting_and_secret_safety(app_factory) -> None:
 
 @pytest.mark.postgres
 def test_phase14_alembic_upgrade_downgrade_postgres(
-    live_postgres_url: str, db_engine
+    live_postgres_url: str, db_engine, clean_tables: None
 ) -> None:
     """Verify migration 0002 downgrades and upgrades cleanly on live PostgreSQL."""
     alembic_cfg = Config(str(BACKEND_ROOT / "alembic.ini"))
@@ -907,10 +1130,8 @@ def test_unowned_run_idor_and_workspace_unauth_protection(
     strict_app = app_factory(auth_required=True)
     with TestClient(strict_app) as strict_client:
         # Insert an unowned run directly in DB so strict auth_required=True can be tested on it.
-        from app.db.models import VerificationRun as _VR
-
-        with strict_app.state.session_factory() as session:
-            unowned_row = _VR(
+        with Session(db_engine) as session:
+            unowned_row = VerificationRun(
                 repo_url="https://github.com/org/repo",
                 commit_sha="7" * 40,
                 request_fingerprint="f" * 64,

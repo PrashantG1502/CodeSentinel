@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 import pytest
 
 from app.core.config import (
+    BACKEND_DIR,
+    DEFAULT_ENV_FILES,
+    REPO_ROOT,
     ConfigurationError,
     Settings,
+    describe_database_configuration,
     normalize_postgres_url,
     redact_database_url,
 )
 from app.core.logging import sanitize_log_text
 from app.main import create_app
+from backend.tests.conftest import _assert_distinct_test_database
 
 
 def test_normalize_postgres_url_and_errors() -> None:
@@ -96,3 +104,122 @@ def test_health_returns_503_without_leaking_credentials_when_db_unreachable() ->
     engine = getattr(app.state, "engine", None)
     if engine is not None:
         engine.dispose()
+
+
+def test_default_env_files_are_absolute_and_cwd_independent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Settings loads canonical absolute env files regardless of current working directory."""
+    assert DEFAULT_ENV_FILES == (
+        REPO_ROOT / ".env",
+        REPO_ROOT / ".env.local",
+        BACKEND_DIR / ".env",
+    )
+    assert all(path.is_absolute() for path in DEFAULT_ENV_FILES)
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.chdir(REPO_ROOT)
+    from_root = Settings().database_url.get_secret_value()
+    monkeypatch.chdir(BACKEND_DIR)
+    from_backend = Settings().database_url.get_secret_value()
+    monkeypatch.chdir(tmp_path)
+    from_other = Settings().database_url.get_secret_value()
+    assert from_root == from_backend == from_other
+
+
+def test_env_file_and_process_env_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Process environment overrides backend/.env, which overrides .env.local and .env."""
+    env_base = tmp_path / ".env"
+    env_local = tmp_path / ".env.local"
+    env_backend = tmp_path / "backend.env"
+    other_cwd = tmp_path / "subdir"
+    other_cwd.mkdir()
+
+    env_base.write_text(
+        "DATABASE_URL=postgresql://u:p@base-host:5432/db_base\n"
+        "RUNNER_AUTH_TOKEN=tok-base\n"
+        "JWT_SECRET=jwt-base-0123456789\n",
+        encoding="utf-8",
+    )
+    env_local.write_text(
+        "DATABASE_URL=postgresql://u:p@local-host:5432/db_local\n"
+        "RUNNER_AUTH_TOKEN=tok-local\n",
+        encoding="utf-8",
+    )
+    env_backend.write_text(
+        "DATABASE_URL=postgresql://u:p@backend-host:5432/db_backend\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("RUNNER_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("JWT_SECRET", raising=False)
+    monkeypatch.chdir(other_cwd)
+
+    layered = Settings(_env_file=(env_base, env_local, env_backend))
+    assert layered.get_normalized_database_url() == (
+        "postgresql+psycopg://u:p@backend-host:5432/db_backend"
+    )
+    assert layered.runner_auth_token.get_secret_value() == "tok-local"
+    assert layered.jwt_secret.get_secret_value() == "jwt-base-0123456789"
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@env-host:5432/db_override")
+    overridden = Settings(_env_file=(env_base, env_local, env_backend))
+    assert overridden.get_normalized_database_url() == (
+        "postgresql+psycopg://u:p@env-host:5432/db_override"
+    )
+
+
+def test_config_diagnostic_reports_metadata_without_secrets() -> None:
+    """Configuration diagnostics expose dialect, driver, host, port, and db without secrets."""
+    secret_pw = "super-secret-password-value"
+    settings = Settings(
+        ENVIRONMENT="test",
+        DATABASE_URL=f"postgresql://secretuser:{secret_pw}@db.example.com:5432/codesentinel",
+        RUNNER_AUTH_TOKEN="tok-diag",
+    )
+    diag = describe_database_configuration(settings)
+    serialized = json.dumps(diag)
+    assert diag["configured"] is True
+    assert diag["dialect"] == "postgresql"
+    assert diag["driver"] == "psycopg"
+    assert diag["host"] == "db.example.com"
+    assert diag["port"] == 5432
+    assert diag["database"] == "codesentinel"
+    assert secret_pw not in serialized
+    assert "secretuser" not in serialized
+
+    missing = describe_database_configuration(
+        Settings(ENVIRONMENT="test", DATABASE_URL="", RUNNER_AUTH_TOKEN="tok-diag")
+    )
+    assert missing["configured"] is False
+    assert missing["dialect"] == "unset"
+    assert missing["error"] is not None
+
+
+def test_distinct_test_database_guard_blocks_application_database() -> None:
+    """Destructive test fixtures must never target the configured application database."""
+    app_url = "postgresql://postgres:app_pw@db.example.com:5432/postgres"
+    same_target_diff_driver = "postgresql+psycopg://other:other_pw@db.example.com:5432/postgres"
+    with pytest.raises(pytest.UsageError, match="same PostgreSQL database"):
+        _assert_distinct_test_database(same_target_diff_driver, app_url)
+
+    local_app_url = "postgresql://postgres:app_pw@localhost:5432/codesentinel"
+    local_loopback_url = "postgresql+psycopg://postgres:app_pw@127.0.0.1:5432/codesentinel"
+    with pytest.raises(pytest.UsageError, match="same PostgreSQL database"):
+        _assert_distinct_test_database(local_loopback_url, local_app_url)
+
+    dedicated_test_url = "postgresql+psycopg://postgres:test_pw@localhost:5432/codesentinel_test"
+    _assert_distinct_test_database(dedicated_test_url, app_url)
+
+
+def test_postgres_only_suite_does_not_claim_postgres_on_sqlite(test_db_context) -> None:
+    """When TEST_DATABASE_URL is absent, backend test mode must explicitly stay sqlite."""
+    if test_db_context["mode"] == "sqlite":
+        assert test_db_context["url"].startswith("sqlite+pysqlite:///")
+        assert test_db_context["skip_reason"]
+    else:
+        assert test_db_context["mode"] == "postgres"
+        assert test_db_context["url"].startswith("postgresql+psycopg://")

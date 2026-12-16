@@ -2,13 +2,26 @@
 
 from __future__ import annotations
 
+import argparse
+import json
+import sys
 from functools import lru_cache
-from typing import Literal, Optional
+from pathlib import Path
+from typing import Any, Literal, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 from codesentinel_contracts.limits import MAX_LOG_EXCERPT_LENGTH
+from dotenv import dotenv_values
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+REPO_ROOT = BACKEND_DIR.parent
+DEFAULT_ENV_FILES: tuple[Path, ...] = (
+    REPO_ROOT / ".env",
+    REPO_ROOT / ".env.local",
+    BACKEND_DIR / ".env",
+)
 
 
 class ConfigurationError(RuntimeError):
@@ -74,7 +87,7 @@ class Settings(BaseSettings):
     """Runtime settings for the CodeSentinel backend service."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=DEFAULT_ENV_FILES,
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
@@ -236,3 +249,172 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """Return cached application settings."""
     return Settings()
+
+
+def _display_env_path(path: Path) -> str:
+    try:
+        return path.resolve().relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def database_identity(raw_url: str) -> Optional[tuple[str, int, str]]:
+    """Return canonical (host, port, database) tuple without credentials for safe comparison."""
+    cleaned = raw_url.strip()
+    if not cleaned:
+        return None
+    try:
+        normalized = normalize_postgres_url(cleaned)
+    except ConfigurationError:
+        return None
+    parsed = urlsplit(normalized)
+    host = (parsed.hostname or "").lower()
+    if host in {"127.0.0.1", "::1"}:
+        host = "localhost"
+    port = parsed.port or 5432
+    db_name = parsed.path.lstrip("/")
+    return (host, port, db_name)
+
+
+def detect_env_variable_source(
+    var_name: str,
+    env_files: tuple[Path, ...] = DEFAULT_ENV_FILES,
+) -> str:
+    """Identify whether a variable comes from os.environ or a specific .env file."""
+    import os
+
+    if os.environ.get(var_name, "").strip():
+        return "os.environ"
+
+    source = "unset"
+    for path in env_files:
+        if path.is_file():
+            values = dotenv_values(path)
+            raw = values.get(var_name)
+            if isinstance(raw, str) and raw.strip():
+                source = _display_env_path(path)
+    return source
+
+
+def describe_database_configuration(
+    settings: Optional[Settings] = None,
+    *,
+    env_files: tuple[Path, ...] = DEFAULT_ENV_FILES,
+) -> dict[str, Any]:
+    """Return non-secret configuration diagnostics for DATABASE_URL and env loading."""
+    resolved = settings or Settings()
+    raw_url = resolved.database_url.get_secret_value().strip()
+
+    env_source = detect_env_variable_source("DATABASE_URL", env_files=env_files)
+    if settings is not None:
+        default_url = Settings(_env_file=env_files).database_url.get_secret_value().strip()
+        if raw_url != default_url:
+            env_source = "explicit" if raw_url else "unset (explicit)"
+
+    present_files = [_display_env_path(p) for p in env_files if p.is_file()]
+    checked_files = [_display_env_path(p) for p in env_files]
+
+    info: dict[str, Any] = {
+        "env_files_checked": checked_files,
+        "env_files_present": present_files,
+        "database_url_source": env_source,
+        "configured": False,
+        "dialect": "unset" if not raw_url else "invalid",
+        "driver": None,
+        "host": None,
+        "port": None,
+        "database": None,
+        "error": None,
+    }
+
+    if not raw_url:
+        info["error"] = (
+            "DATABASE_URL is not configured in environment or "
+            f"{', '.join(checked_files)}."
+        )
+        return info
+
+    try:
+        normalized = normalize_postgres_url(raw_url)
+    except ConfigurationError as exc:
+        info["error"] = str(exc)
+        return info
+
+    parsed = urlsplit(normalized)
+    info.update(
+        {
+            "configured": True,
+            "dialect": "postgresql",
+            "driver": "psycopg",
+            "host": parsed.hostname,
+            "port": parsed.port or 5432,
+            "database": parsed.path.lstrip("/"),
+            "error": None,
+        }
+    )
+    return info
+
+
+def run_config_diagnostic(
+    *,
+    check_db: bool = False,
+    settings: Optional[Settings] = None,
+) -> tuple[int, dict[str, Any]]:
+    """Run a non-secret configuration (and optional SELECT 1 DB) check."""
+    resolved = settings or Settings()
+    report: dict[str, Any] = {
+        "database": describe_database_configuration(resolved),
+        "api_port": resolved.api_port,
+        "environment": resolved.environment,
+        "auth_required": resolved.effective_auth_required,
+    }
+    if not check_db:
+        return (0 if report["database"]["configured"] else 1), report
+
+    if not report["database"]["configured"]:
+        report["db_connectivity"] = {"ok": False, "error": report["database"]["error"]}
+        return 1, report
+
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.exc import SQLAlchemyError
+
+    engine = None
+    try:
+        engine = create_engine(
+            resolved.get_normalized_database_url(),
+            pool_pre_ping=True,
+            connect_args={"connect_timeout": resolved.database_connect_timeout_seconds},
+        )
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+            version = conn.execute(text("SHOW server_version")).scalar()
+        report["db_connectivity"] = {
+            "ok": True,
+            "select_1": 1,
+            "server_version": str(version) if version is not None else None,
+        }
+        return 0, report
+    except SQLAlchemyError as exc:
+        report["db_connectivity"] = {
+            "ok": False,
+            "error": f"{type(exc).__name__}: PostgreSQL connection failed.",
+        }
+        return 1, report
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description="Safe non-secret CodeSentinel backend configuration diagnostic."
+    )
+    parser.add_argument(
+        "--check-db",
+        action="store_true",
+        help="Attempt a read-only SELECT 1 check against the configured PostgreSQL database.",
+    )
+    args = parser.parse_args()
+    exit_code, payload = run_config_diagnostic(check_db=args.check_db)
+    print(json.dumps(payload, indent=2))
+    sys.exit(exit_code)

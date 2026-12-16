@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from codesentinel_ai import AiAnalysisReport, VerifiedFact
 from codesentinel_contracts import FindingSeverity
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import AuthenticatedPrincipal, enforce_run_ownership
@@ -98,6 +99,75 @@ def persist_runner_findings(
     return created_records
 
 
+def _build_run_ai_analysis(
+    *,
+    run_id: UUID,
+    analysis_status: str,
+    provider: str,
+    model: Optional[str],
+    summary: str,
+    verified_facts: list[dict[str, Any]],
+    rejected_ungrounded_count: int,
+    diagnostic_note: Optional[str],
+    ts: datetime,
+) -> RunAiAnalysis:
+    return RunAiAnalysis(
+        run_id=run_id,
+        analysis_status=analysis_status,
+        provider=provider[:64],
+        model=model[:128] if model is not None else None,
+        summary=summary,
+        verified_facts=verified_facts,
+        rejected_ungrounded_count=rejected_ungrounded_count,
+        diagnostic_note=diagnostic_note,
+        created_at=ts,
+        updated_at=ts,
+    )
+
+
+def _upsert_run_ai_analysis(
+    db: Session,
+    *,
+    run_id: UUID,
+    analysis_status: str,
+    provider: str,
+    model: Optional[str],
+    summary: str,
+    verified_facts: list[dict[str, Any]],
+    rejected_ungrounded_count: int,
+    diagnostic_note: Optional[str],
+    ts: datetime,
+) -> RunAiAnalysis:
+    analysis = db.execute(
+        select(RunAiAnalysis).where(RunAiAnalysis.run_id == run_id)
+    ).scalar_one_or_none()
+
+    if analysis is None:
+        analysis = _build_run_ai_analysis(
+            run_id=run_id,
+            analysis_status=analysis_status,
+            provider=provider,
+            model=model,
+            summary=summary,
+            verified_facts=verified_facts,
+            rejected_ungrounded_count=rejected_ungrounded_count,
+            diagnostic_note=diagnostic_note,
+            ts=ts,
+        )
+        db.add(analysis)
+    else:
+        analysis.analysis_status = analysis_status
+        analysis.provider = provider[:64]
+        analysis.model = model[:128] if model is not None else None
+        analysis.summary = summary
+        analysis.verified_facts = verified_facts
+        analysis.rejected_ungrounded_count = rejected_ungrounded_count
+        analysis.diagnostic_note = diagnostic_note
+        analysis.updated_at = ts
+
+    return analysis
+
+
 def persist_ai_analysis(
     db: Session,
     *,
@@ -111,33 +181,18 @@ def persist_ai_analysis(
         fact.model_dump(mode="json") for fact in report.verified_facts
     ]
 
-    analysis = db.execute(
-        select(RunAiAnalysis).where(RunAiAnalysis.run_id == run_id)
-    ).scalar_one_or_none()
-
-    if analysis is None:
-        analysis = RunAiAnalysis(
-            run_id=run_id,
-            analysis_status=report.analysis_status,
-            provider=report.provider,
-            model=report.model,
-            summary=report.summary,
-            verified_facts=serialized_facts,
-            rejected_ungrounded_count=report.rejected_ungrounded_count,
-            diagnostic_note=report.diagnostic_note,
-            created_at=ts,
-            updated_at=ts,
-        )
-        db.add(analysis)
-    else:
-        analysis.analysis_status = report.analysis_status
-        analysis.provider = report.provider
-        analysis.model = report.model
-        analysis.summary = report.summary
-        analysis.verified_facts = serialized_facts
-        analysis.rejected_ungrounded_count = report.rejected_ungrounded_count
-        analysis.diagnostic_note = report.diagnostic_note
-        analysis.updated_at = ts
+    analysis = _upsert_run_ai_analysis(
+        db,
+        run_id=run_id,
+        analysis_status=report.analysis_status,
+        provider=report.provider,
+        model=report.model,
+        summary=report.summary,
+        verified_facts=serialized_facts,
+        rejected_ungrounded_count=report.rejected_ungrounded_count,
+        diagnostic_note=report.diagnostic_note,
+        ts=ts,
+    )
 
     # Replace any prior AI-generated findings on re-analysis while preserving runner findings.
     prior_ai_findings = db.execute(
@@ -176,6 +231,53 @@ def persist_ai_analysis(
         db.add(record)
 
     db.commit()
+    db.refresh(analysis)
+    return analysis
+
+
+def persist_ai_analysis_failure(
+    db: Session,
+    *,
+    run_id: UUID,
+    provider: str,
+    model: Optional[str],
+    diagnostic_note: str,
+    verified_facts: Optional[list[VerifiedFact]] = None,
+    now: Optional[datetime] = None,
+) -> RunAiAnalysis:
+    """Record a minimal failed AI analysis status only when no analysis record exists yet."""
+    existing = db.execute(
+        select(RunAiAnalysis).where(RunAiAnalysis.run_id == run_id)
+    ).scalar_one_or_none()
+    if existing is not None:
+        return existing
+
+    ts = now or utc_now()
+    serialized_facts = [
+        fact.model_dump(mode="json") for fact in (verified_facts or [])
+    ]
+    analysis = _build_run_ai_analysis(
+        run_id=run_id,
+        analysis_status="failed",
+        provider=provider,
+        model=model,
+        summary="AI analysis persistence failed; verified test execution results remain intact.",
+        verified_facts=serialized_facts,
+        rejected_ungrounded_count=0,
+        diagnostic_note=diagnostic_note,
+        ts=ts,
+    )
+    db.add(analysis)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raced_existing = db.execute(
+            select(RunAiAnalysis).where(RunAiAnalysis.run_id == run_id)
+        ).scalar_one_or_none()
+        if raced_existing is not None:
+            return raced_existing
+        raise
     db.refresh(analysis)
     return analysis
 

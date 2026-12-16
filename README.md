@@ -31,11 +31,24 @@ Detailed integration status: [TEAM_INTEGRATION_PLAN.md](TEAM_INTEGRATION_PLAN.md
 ## Windows PowerShell Setup
 
 ### 1. Environment Configuration
-Never commit `.env`. Copy placeholders cleanly:
+Never commit `.env`, `.env.local`, or `backend\.env`. The backend loads environment files deterministically using absolute paths (independent of working directory) with explicit precedence:
+
+1. Process/shell environment variables (`$env:...`) — highest precedence
+2. `backend\.env`
+3. `.env.local` (repository root)
+4. `.env` (repository root)
+
+Copy placeholders cleanly if setting up from scratch:
 
 ```powershell
-Copy-Item .env.example .env
+Copy-Item .env.example backend\.env
 Copy-Item frontend\.env.example frontend\.env.local
+```
+
+Verify configuration and PostgreSQL connectivity safely (prints dialect, driver, host, port, and database name without exposing credentials):
+
+```powershell
+.\.venv\Scripts\python.exe -m app.core.config --check-db
 ```
 
 Minimum required variables in `.env` for local backend/runner execution:
@@ -105,21 +118,37 @@ cd ..
 
 **Terminal 1 — FastAPI Backend (`http://localhost:3001`):**
 ```powershell
-cd CodeSentinel\backend
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 3001
+# From repository root (or inside backend\ without --app-dir):
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 3001
 ```
 
 **Terminal 2 — Frontend UI (`http://localhost:3000`):**
 ```powershell
-cd CodeSentinel\frontend
+cd frontend
 npm run dev
 ```
 
 **Terminal 3 — Isolated Runner Worker (on a Docker-enabled host):**
 ```powershell
-cd CodeSentinel\runner
+cd runner
 $env:RUNNER_AUTH_TOKEN = "your-matching-runner-secret"
-.\.venv\Scripts\python.exe -m codesentinel_runner
+..\.venv\Scripts\python.exe -m codesentinel_runner
+```
+
+---
+
+## Testing Commands (Windows PowerShell)
+
+**Ordinary Backend Tests (SQLite fallback when `TEST_DATABASE_URL` is unset; PostgreSQL-only tests skip cleanly):**
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend\tests -v
+```
+
+**PostgreSQL Integration Tests (Requires a dedicated test database, distinct from `backend\.env` `DATABASE_URL`; can also be placed in `.env.test.local`):**
+```powershell
+$env:TEST_DATABASE_URL = "postgresql+psycopg://postgres:your-test-password@localhost:5432/codesentinel_test"
+.\.venv\Scripts\python.exe -m pytest backend\tests -v
+Remove-Item Env:TEST_DATABASE_URL
 ```
 
 ---

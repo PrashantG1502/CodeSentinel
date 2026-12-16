@@ -99,7 +99,7 @@ def test_alembic_offline_sql_migration_0004_upgrade_and_downgrade(capsys) -> Non
 
 def test_probe_postgres_captures_error_and_redacts_password() -> None:
     """Verify PostgreSQL probe fails fast with strict timeout and masked credentials."""
-    from tests.conftest import _probe_postgres
+    from backend.tests.conftest import _probe_postgres
 
     secret_pw = "super-secret-pg-pass"
     url, error = _probe_postgres(
@@ -145,7 +145,9 @@ def test_claim_next_run_invokes_skip_locked_query_when_mocked() -> None:
 
 
 @pytest.mark.postgres
-def test_live_alembic_upgrade_downgrade_cycle(live_postgres_url: str) -> None:
+def test_live_alembic_upgrade_downgrade_cycle(
+    live_postgres_url: str, clean_tables: None
+) -> None:
     """Execute real Alembic upgrade/downgrade/upgrade cycle against PostgreSQL."""
     alembic_cfg = Config(str(BACKEND_ROOT / "alembic.ini"))
     alembic_cfg.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
@@ -533,8 +535,10 @@ def test_live_postgres_finding_title_256_chars_and_migration_0003(
 
         findings_resp = client.get(f"/api/v1/runs/{run_id}/findings?include_ai=false")
         assert findings_resp.status_code == 200
-        persisted = [item["title"] for item in findings_resp.json()["items"]]
-        assert persisted == [title_200, title_256]
+        persisted_by_rule = {
+            item["rule_id"]: item["title"] for item in findings_resp.json()["items"]
+        }
+        assert persisted_by_rule == {"PG-200": title_200, "PG-256": title_256}
 
     app_engine = getattr(app.state, "engine", None)
     if app_engine is not None:
