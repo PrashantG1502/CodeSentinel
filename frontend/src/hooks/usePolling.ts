@@ -53,18 +53,27 @@ export function usePolling<TData>({
   const dataRef = useRef<TData | null>(null);
   dataRef.current = data;
 
+  const activeScopeKey = enabled && pollKey ? pollKey : null;
+  const prevScopeKeyRef = useRef<string | null>(activeScopeKey);
+
   const refresh = useCallback(() => {
     setReloadNonce((n) => n + 1);
   }, []);
 
   useEffect(() => {
-    setData(null);
-    dataRef.current = null;
+    const scopeChanged = prevScopeKeyRef.current !== activeScopeKey;
+    prevScopeKeyRef.current = activeScopeKey;
+
+    if (scopeChanged) {
+      setData(null);
+      dataRef.current = null;
+      setLastUpdatedAt(null);
+    }
+
     setError(null);
     setErrorMessage(null);
-    setLastUpdatedAt(null);
 
-    if (!enabled || !pollKey) {
+    if (!activeScopeKey) {
       setViewState('idle');
       setIsPolling(false);
       return;
@@ -87,6 +96,11 @@ export function usePolling<TData>({
     const executeFetch = async () => {
       if (cancelled) {
         return;
+      }
+
+      if (timerId !== undefined) {
+        clearTimeout(timerId);
+        timerId = undefined;
       }
 
       activeController?.abort();
@@ -115,7 +129,12 @@ export function usePolling<TData>({
 
         scheduleNext();
       } catch (err) {
-        if (cancelled || (isApiError(err) && err.kind === 'aborted')) {
+        if (
+          cancelled ||
+          controller.signal.aborted ||
+          (isApiError(err) && err.kind === 'aborted') ||
+          (err instanceof DOMException && err.name === 'AbortError')
+        ) {
           return;
         }
 
@@ -142,7 +161,7 @@ export function usePolling<TData>({
       activeController?.abort();
       setIsPolling(false);
     };
-  }, [pollKey, enabled, safeIntervalMs, stopOnError, reloadNonce]);
+  }, [activeScopeKey, safeIntervalMs, stopOnError, reloadNonce]);
 
   return {
     data,

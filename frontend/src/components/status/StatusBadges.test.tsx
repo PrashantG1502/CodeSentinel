@@ -51,4 +51,12 @@ describe('JobStatusBadge and TestOutcomeBadge', () => {
     expect(screen.getByLabelText('Job execution status: Completed')).toBeInTheDocument();
     expect(screen.getByLabelText('Test outcome: Failed')).toBeInTheDocument();
   });
+
+  it('supports check-level scope without the run-level Tests prefix', () => {
+    render(<TestOutcomeBadge outcome="failed" scope="check" />);
+
+    expect(screen.getByLabelText('Check outcome: Failed')).toBeInTheDocument();
+    expect(screen.getByText('Failed')).toBeInTheDocument();
+    expect(screen.queryByText('Tests: Failed')).not.toBeInTheDocument();
+  });
 });

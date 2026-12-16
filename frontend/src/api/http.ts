@@ -1,5 +1,5 @@
 import { getRuntimeConfig } from './config.ts';
-import { ApiError } from './errors.ts';
+import { ApiError, type ApiErrorDetail } from './errors.ts';
 
 export interface RequestJsonOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -17,6 +17,15 @@ function joinUrl(baseUrl: string, path: string): string {
   }
   const normalizedBase = baseUrl === '/' ? '' : baseUrl.replace(/\/+$/, '');
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  // In Vite proxy mode (VITE_API_BASE_URL="/api"), avoid double-prefixing /api/* or /health
+  if (
+    normalizedBase === '/api' &&
+    (normalizedPath === '/api' ||
+      normalizedPath.startsWith('/api/') ||
+      normalizedPath === '/health')
+  ) {
+    return normalizedPath;
+  }
   return `${normalizedBase}${normalizedPath}`;
 }
 
@@ -24,6 +33,7 @@ function extractBackendErrorDetails(payload: unknown): {
   message?: string;
   code?: string;
   requestId?: string;
+  details?: ApiErrorDetail[];
 } {
   if (!payload || typeof payload !== 'object') {
     return {};
@@ -51,7 +61,18 @@ function extractBackendErrorDetails(payload: unknown): {
     (typeof record.request_id === 'string' && record.request_id) ||
     undefined;
 
-  return { message, code, requestId };
+  const rawDetails = nestedError?.details;
+  const details: ApiErrorDetail[] | undefined = Array.isArray(rawDetails)
+    ? rawDetails
+        .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+        .map((item) => ({
+          field: typeof item.field === 'string' ? item.field : undefined,
+          issue: typeof item.issue === 'string' ? item.issue : undefined,
+          type: typeof item.type === 'string' ? item.type : undefined,
+        }))
+    : undefined;
+
+  return { message, code, requestId, details };
 }
 
 /**
@@ -137,6 +158,7 @@ export async function requestJson<TResponse>(
         statusCode: response.status,
         code: details.code,
         requestId: details.requestId,
+        details: details.details,
         message: details.message ?? (response.statusText || 'Request failed'),
       });
     }

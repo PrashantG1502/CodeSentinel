@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { FolderGit2, LayoutDashboard, Menu, Settings, ShieldCheck, X } from 'lucide-react';
+import { FolderGit2, LayoutDashboard, Menu, PlayCircle, Settings, ShieldCheck, X } from 'lucide-react';
 import { NavLink, useLocation } from 'react-router-dom';
 import './AppShell.css';
 
@@ -18,6 +18,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { to: '/', label: 'Dashboard', end: true, icon: LayoutDashboard },
+  { to: '/run/new', label: 'New Verification', icon: PlayCircle },
   { to: '/repositories', label: 'Repositories', icon: FolderGit2 },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];

@@ -50,6 +50,20 @@ describe('SafeLogViewer', () => {
     render(<SafeLogViewer rawText="" />);
     expect(screen.getByText('No log output available')).toBeInTheDocument();
   });
+
+  it('strips ANSI escapes and control characters while preserving readable logs and bounding long lines', () => {
+    const ordinaryAndAnsi =
+      '\u001b[32mPASSED\u001b[0m tests/test_auth.py::test_login\u0007\nAssertionError: expected <Token> != None';
+    const { rerender } = render(<SafeLogViewer rawText={ordinaryAndAnsi} />);
+
+    expect(screen.getByText(/PASSED tests\/test_auth\.py::test_login/)).toBeInTheDocument();
+    expect(screen.getByText(/AssertionError: expected <Token> != None/)).toBeInTheDocument();
+
+    const longLine = `${'a'.repeat(120)}TAIL_SEGMENT`;
+    rerender(<SafeLogViewer rawText={longLine} maxChars={40} />);
+    expect(screen.getByText(/TAIL_SEGMENT/)).toBeInTheDocument();
+    expect(screen.getByText(/Log output is bounded/i)).toBeInTheDocument();
+  });
 });
 
 describe('FindingsList', () => {
@@ -83,6 +97,64 @@ describe('FindingsList', () => {
     render(<FindingsList findings={[]} />);
     expect(screen.getByText('No findings reported')).toBeInTheDocument();
   });
+
+  it('filters findings by severity, shows empty-filter reset, and opens detail modal with safe evidence', () => {
+    render(
+      <FindingsList
+        findings={[
+          {
+            id: 'f-high',
+            severity: 'high',
+            title: 'Unsanitized SQL query',
+            ruleId: 'cs/sql-injection',
+            category: 'security',
+            message: 'User input concatenated into SQL <script>alert(1)</script>.',
+            filePath: 'src/db.py',
+            line: 18,
+            column: 4,
+            snippet: 'cursor.execute(f"SELECT * FROM users WHERE id={uid}")',
+            suggestion: 'Use parameterized queries.',
+          },
+          {
+            id: 'f-low',
+            severity: 'low',
+            title: 'Unused import',
+            ruleId: 'ruff/F401',
+            message: 'Module os imported but unused.',
+            filePath: 'src/app.py',
+            line: 2,
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByLabelText('Filter findings by status')).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText('Filter findings by severity'), {
+      target: { value: 'high' },
+    });
+    expect(screen.getByText('Unsanitized SQL query')).toBeInTheDocument();
+    expect(screen.queryByText('Unused import')).not.toBeInTheDocument();
+    expect(screen.getByText('1 of 2 findings')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Filter findings by severity'), {
+      target: { value: 'critical' },
+    });
+    expect(screen.getByText('No findings match the selected filters')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset filters' }));
+    expect(screen.getByText('Unused import')).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Inspect' })[0]);
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('Unsanitized SQL query');
+    expect(dialog).toHaveTextContent('src/db.py:18:4');
+    expect(dialog).toHaveTextContent('Use parameterized queries.');
+    expect(dialog).toHaveTextContent(/Triage actions .* unavailable/i);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
 });
 
 describe('AiExplanationPanel', () => {
@@ -102,7 +174,7 @@ describe('AiExplanationPanel', () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
-  it('renders explanation summary, root cause, and risk notes', () => {
+  it('renders explanation summary, root cause, and risk notes with advisory distinction', () => {
     render(
       <AiExplanationPanel
         explanation={{
@@ -114,8 +186,18 @@ describe('AiExplanationPanel', () => {
       />,
     );
 
+    expect(screen.getByText('Advisory only')).toBeInTheDocument();
+    expect(screen.getByText(/Advisory AI analysis — treat suggestions as unverified guidance/i)).toBeInTheDocument();
     expect(screen.getByText('Parser failed on empty token stream.')).toBeInTheDocument();
     expect(screen.getByText('Missing guard at token index 0.')).toBeInTheDocument();
     expect(screen.getByText('Could cause 500 responses on malformed inputs.')).toBeInTheDocument();
+  });
+
+  it('handles pending and empty AI analysis states distinctly', () => {
+    const { rerender } = render(<AiExplanationPanel availability="pending" />);
+    expect(screen.getByText('AI analysis pending')).toBeInTheDocument();
+
+    rerender(<AiExplanationPanel availability="empty" />);
+    expect(screen.getByText('No AI analysis returned')).toBeInTheDocument();
   });
 });

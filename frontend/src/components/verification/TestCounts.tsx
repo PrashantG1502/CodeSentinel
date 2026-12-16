@@ -10,7 +10,14 @@ export interface TestCountsProps {
 export function TestCounts({ counts, durationMs }: TestCountsProps) {
   const passed = counts ? String(counts.passed) : '—';
   const failed = counts ? String(counts.failed) : '—';
-  const skipped = counts ? String(counts.skipped) : '—';
+  const thirdLabel = counts?.error !== undefined && counts.skipped === undefined ? 'Error' : 'Skipped';
+  const thirdValue = counts
+    ? counts.error !== undefined && counts.skipped === undefined
+      ? String(counts.error)
+      : counts.skipped !== undefined
+        ? String(counts.skipped)
+        : '—'
+    : '—';
   const total = counts ? String(counts.total) : '—';
 
   return (
@@ -24,8 +31,8 @@ export function TestCounts({ counts, durationMs }: TestCountsProps) {
         <dd className="cs-count-value cs-count-value--failed">{failed}</dd>
       </div>
       <div className="cs-count-item">
-        <dt className="cs-count-label">Skipped</dt>
-        <dd className="cs-count-value">{skipped}</dd>
+        <dt className="cs-count-label">{thirdLabel}</dt>
+        <dd className="cs-count-value">{thirdValue}</dd>
       </div>
       <div className="cs-count-item">
         <dt className="cs-count-label">Total</dt>

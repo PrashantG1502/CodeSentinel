@@ -6,12 +6,19 @@ export type ApiErrorKind =
   | 'aborted'
   | 'unconfigured_endpoint';
 
+export interface ApiErrorDetail {
+  field?: string;
+  issue?: string;
+  type?: string;
+}
+
 export interface ApiErrorOptions {
   kind: ApiErrorKind;
   message: string;
   statusCode?: number;
   code?: string;
   requestId?: string;
+  details?: ApiErrorDetail[];
   cause?: unknown;
 }
 
@@ -20,6 +27,7 @@ export class ApiError extends Error {
   readonly statusCode?: number;
   readonly code?: string;
   readonly requestId?: string;
+  readonly details: ApiErrorDetail[];
 
   constructor(options: ApiErrorOptions) {
     super(options.message, { cause: options.cause });
@@ -28,6 +36,7 @@ export class ApiError extends Error {
     this.statusCode = options.statusCode;
     this.code = options.code;
     this.requestId = options.requestId;
+    this.details = options.details ?? [];
   }
 }
 

@@ -1,6 +1,6 @@
 import { Terminal } from 'lucide-react';
 import type { BoundedLogOutput } from '../../domain/verification.ts';
-import { boundLogOutput } from '../../utils/safeText.ts';
+import { boundLogOutput, sanitizeLogText } from '../../utils/safeText.ts';
 import { EmptyState } from '../states/EmptyState.tsx';
 import '../ui.css';
 
@@ -14,7 +14,7 @@ export interface SafeLogViewerProps {
 
 /**
  * Renders runner output strictly as plain text inside <pre><code>.
- * Never interprets HTML or executes embedded markup.
+ * Sanitizes untrusted control/ANSI sequences and never interprets HTML.
  */
 export function SafeLogViewer({
   logs,
@@ -24,7 +24,8 @@ export function SafeLogViewer({
   maxChars,
 }: SafeLogViewerProps) {
   const sourceText = logs ? logs.text : (rawText ?? '');
-  const bounded = boundLogOutput(sourceText, maxLines, maxChars);
+  const sanitized = sanitizeLogText(sourceText);
+  const bounded = boundLogOutput(sanitized, maxLines, maxChars);
   const isTruncated = Boolean(logs?.truncated || bounded.truncated);
 
   return (
@@ -45,7 +46,7 @@ export function SafeLogViewer({
         </div>
       )}
 
-      {bounded.text.length === 0 ? (
+      {bounded.text.trim().length === 0 ? (
         <EmptyState
           title="No log output available"
           description="Runner output has not been emitted yet or no logs were captured for this run."
