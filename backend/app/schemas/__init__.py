@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Optional
+from typing import Literal, Optional
 from uuid import UUID
 
 from codesentinel_ai import VerifiedFact
@@ -12,19 +12,26 @@ from codesentinel_contracts import (
     FindingSeverity,
     RunStatusResponse,
 )
+from codesentinel_contracts.limits import DEFAULT_TIMEOUT_SECONDS, MAX_CHECKS_REQUESTED
 from codesentinel_contracts.validators import (
     CategoryStr,
+    CheckName,
+    CommitSha,
+    IdempotencyKey,
     MessageStr,
     PositiveColumnInt,
     PositiveLineInt,
     RelativeFilePath,
     RuleId,
+    RunnerId,
+    SafeRefName,
     SnippetStr,
     StrictContractModel,
     SuggestionStr,
+    TimeoutSecondsInt,
     TitleStr,
 )
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class FindingStatus(str, Enum):
@@ -121,3 +128,128 @@ class AuthProvidersStatusResponse(StrictContractModel):
     auth_required: bool
     providers: dict[str, bool]
     session_authenticated: bool
+
+
+class GitHubAuthorizeResponse(StrictContractModel):
+    """OAuth authorization URL returned to link or authorize GitHub access."""
+
+    authorize_url: str
+
+
+class GitHubConnectionStatusResponse(StrictContractModel):
+    """Sanitized status for the authenticated user's GitHub authorization."""
+
+    oauth_configured: bool
+    connected: bool
+    github_login: Optional[str] = None
+    github_user_id: Optional[str] = None
+    scopes: list[str] = Field(default_factory=list)
+    updated_at: Optional[datetime] = None
+
+
+class GitHubRepoPermissions(StrictContractModel):
+    """Effective permissions reported by GitHub for the authorized user."""
+
+    pull: bool = False
+    push: bool = False
+    admin: bool = False
+    maintain: bool = False
+    triage: bool = False
+
+
+class GitHubRepositorySummary(StrictContractModel):
+    """Authorized GitHub repository summary without sensitive credentials."""
+
+    id: int
+    owner: str
+    name: str
+    full_name: str
+    private: bool
+    default_branch: str
+    html_url: str
+    clone_url: str
+    description: Optional[str] = None
+    updated_at: Optional[datetime] = None
+    permissions: GitHubRepoPermissions
+
+
+class GitHubRepositoryListResponse(StrictContractModel):
+    """Paginated list of GitHub repositories accessible to the authorized user."""
+
+    items: list[GitHubRepositorySummary]
+    page: int = Field(ge=1)
+    per_page: int = Field(ge=1, le=100)
+    has_more: bool
+
+
+class GitHubBranchSummary(StrictContractModel):
+    """Branch metadata with head commit SHA for an authorized repository."""
+
+    name: str
+    commit_sha: CommitSha
+    protected: bool = False
+
+
+class GitHubBranchListResponse(StrictContractModel):
+    """Authorized branch list for a selected GitHub repository."""
+
+    repository: str
+    default_branch: str
+    items: list[GitHubBranchSummary]
+
+
+class GitHubSourceEntry(StrictContractModel):
+    """Directory entry returned when browsing authorized repository source."""
+
+    name: str
+    path: str
+    type: Literal["file", "dir", "symlink", "submodule"]
+    size: int = Field(ge=0)
+    sha: str
+
+
+class GitHubSourceRetrievalResponse(BaseModel):
+    """Authorized repository source tree or bounded file contents."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    repository: str
+    ref: str
+    path: str
+    kind: Literal["tree", "file"]
+    sha: Optional[str] = None
+    size: Optional[int] = Field(default=None, ge=0)
+    encoding: Optional[str] = None
+    content: Optional[str] = None
+    truncated: bool = False
+    entries: list[GitHubSourceEntry] = Field(default_factory=list)
+
+
+class GitHubRunCreateRequest(StrictContractModel):
+    """Submit a verification run against an authorized GitHub repository."""
+
+    owner: str = Field(min_length=1, max_length=100)
+    repo: str = Field(min_length=1, max_length=100)
+    commit_sha: Optional[CommitSha] = None
+    branch: Optional[SafeRefName] = None
+    checks_requested: list[CheckName] = Field(
+        default_factory=list, max_length=MAX_CHECKS_REQUESTED
+    )
+    timeout_seconds: TimeoutSecondsInt = DEFAULT_TIMEOUT_SECONDS
+    workspace_id: Optional[UUID] = None
+    idempotency_key: Optional[IdempotencyKey] = None
+
+
+class RunnerSourceAuthRequest(StrictContractModel):
+    """Runner request for short-lived Git source clone credentials."""
+
+    runner_id: RunnerId
+
+
+class RunnerSourceAuthResponse(StrictContractModel):
+    """Ephemeral source retrieval credentials issued strictly to the assigned runner."""
+
+    authenticated: bool
+    provider: Optional[str] = None
+    username: Optional[str] = None
+    access_token: Optional[str] = None

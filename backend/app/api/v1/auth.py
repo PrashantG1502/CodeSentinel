@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Optional
 from urllib.parse import urlencode, urlsplit
+from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Depends, Query, Response, status
@@ -16,15 +17,17 @@ from app.api.deps import (
     AuthenticatedPrincipal,
     enforce_rate_limit,
     get_app_settings,
+    get_optional_principal,
     get_session_principal_if_present,
     require_authenticated_principal,
 )
 from app.core.config import Settings
-from app.core.errors import ServiceUnavailableError, UnauthorizedError
+from app.core.errors import ConflictError, ServiceUnavailableError, UnauthorizedError
 from app.core.security import (
     create_access_token,
     sign_oauth_state,
     verify_oauth_state,
+    verify_oauth_state_claims,
 )
 from app.db.models import User, utc_now
 from app.db.session import get_db
@@ -32,6 +35,7 @@ from app.schemas import (
     AuthenticatedUserResponse,
     AuthProvidersStatusResponse,
 )
+from app.services import github_service
 
 router = APIRouter(
     prefix="/api/v1/auth",
@@ -48,6 +52,17 @@ class _OAuthProviderSpec:
     scope: str
     client_id: str
     client_secret: str
+
+
+@dataclass(frozen=True)
+class _OAuthIdentity:
+    subject: str
+    email: str
+    display_name: str
+    login: str
+    access_token: str
+    token_type: str
+    scope: str
 
 
 def _get_provider_spec(
@@ -67,11 +82,13 @@ def _get_provider_spec(
     else:
         client_id = settings.github_client_id.strip()
         client_secret = settings.github_client_secret.get_secret_value().strip()
+        gh_base = settings.github_oauth_base_url.rstrip("/")
+        gh_scope = settings.github_oauth_scope.strip() or "read:user user:email repo"
         spec = _OAuthProviderSpec(
             name="github",
-            authorize_url="https://github.com/login/oauth/authorize",
-            token_url="https://github.com/login/oauth/access_token",
-            scope="read:user user:email",
+            authorize_url=f"{gh_base}/login/oauth/authorize",
+            token_url=f"{gh_base}/login/oauth/access_token",
+            scope=gh_scope,
             client_id=client_id,
             client_secret=client_secret,
         )
@@ -90,10 +107,20 @@ def _callback_uri(settings: Settings, provider: str) -> str:
 
 
 async def _fetch_oauth_identity(
-    spec: _OAuthProviderSpec, *, code: str, redirect_uri: str
-) -> tuple[str, str, str]:
-    """Exchange authorization code with the real OAuth provider for (subject, email, name)."""
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    spec: _OAuthProviderSpec,
+    *,
+    code: str,
+    redirect_uri: str,
+    settings: Optional[Settings] = None,
+) -> _OAuthIdentity:
+    """Exchange authorization code with the real OAuth provider for identity and token."""
+    gh_api_base = (
+        settings.github_api_base_url.rstrip("/")
+        if settings is not None
+        else "https://api.github.com"
+    )
+    timeout = settings.github_api_timeout_seconds if settings is not None else 10.0
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
         token_resp = await client.post(
             spec.token_url,
             data={
@@ -115,6 +142,8 @@ async def _fetch_oauth_identity(
             raise UnauthorizedError(
                 f"{spec.name.title()} OAuth response did not include an access token."
             )
+        token_type = str(token_data.get("token_type", "bearer")).strip() or "bearer"
+        granted_scope = str(token_data.get("scope", spec.scope)).strip()
 
         auth_headers = {
             "Authorization": f"Bearer {access_token}",
@@ -131,36 +160,68 @@ async def _fetch_oauth_identity(
             subject = str(profile.get("sub", "")).strip()
             email = str(profile.get("email", "")).strip().lower()
             name = str(profile.get("name", email)).strip() or email
+            login = email
         else:
+            gh_headers = {
+                **auth_headers,
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "CodeSentinel-Verification-Platform",
+            }
             user_resp = await client.get(
-                "https://api.github.com/user", headers=auth_headers
+                f"{gh_api_base}/user", headers=gh_headers
             )
             if user_resp.status_code >= 400:
                 raise UnauthorizedError("Failed to fetch GitHub user profile.")
             user_data = user_resp.json()
             subject = str(user_data.get("id", "")).strip()
+            login = str(user_data.get("login") or "").strip()
             name = str(
-                user_data.get("name") or user_data.get("login") or "GitHub User"
+                user_data.get("name") or login or "GitHub User"
             ).strip()
             email = str(user_data.get("email") or "").strip().lower()
             if not email:
                 emails_resp = await client.get(
-                    "https://api.github.com/user/emails", headers=auth_headers
+                    f"{gh_api_base}/user/emails", headers=gh_headers
                 )
                 if emails_resp.status_code < 400:
                     emails = emails_resp.json()
-                    primary = next(
-                        (item for item in emails if item.get("primary") and item.get("verified")),
-                        None,
-                    )
-                    if primary is not None:
-                        email = str(primary.get("email", "")).strip().lower()
+                    if isinstance(emails, list):
+                        primary = next(
+                            (
+                                item
+                                for item in emails
+                                if isinstance(item, dict)
+                                and item.get("primary")
+                                and item.get("verified")
+                            ),
+                            None,
+                        )
+                        fallback_verified = next(
+                            (
+                                item
+                                for item in emails
+                                if isinstance(item, dict) and item.get("verified")
+                            ),
+                            None,
+                        )
+                        selected = primary or fallback_verified
+                        if selected is not None:
+                            email = str(selected.get("email", "")).strip().lower()
 
     if not subject or not email:
         raise UnauthorizedError(
             f"{spec.name.title()} profile did not return a verified identity."
         )
-    return subject, email, name
+    return _OAuthIdentity(
+        subject=subject,
+        email=email,
+        display_name=name,
+        login=login or name,
+        access_token=access_token,
+        token_type=token_type,
+        scope=granted_scope,
+    )
 
 
 def _upsert_oauth_user(
@@ -207,7 +268,10 @@ def _safe_redirect_target(raw_url: str) -> str:
 
 
 def _issue_session_redirect(
-    *, user: User, settings: Settings
+    *,
+    user: User,
+    settings: Settings,
+    next_path: str = "",
 ) -> RedirectResponse:
     secret = settings.get_signing_secret()
     token = create_access_token(
@@ -218,8 +282,10 @@ def _issue_session_redirect(
         expires_minutes=settings.jwt_expire_minutes,
         algorithm=settings.jwt_algorithm,
     )
+    base_target = _safe_redirect_target(settings.frontend_base_url)
+    suffix = next_path if next_path.startswith("/") else ""
     redirect = RedirectResponse(
-        url=_safe_redirect_target(settings.frontend_base_url),
+        url=f"{base_target}{suffix}",
         status_code=status.HTTP_302_FOUND,
     )
     redirect.set_cookie(
@@ -326,11 +392,15 @@ async def google_oauth_callback(
     verify_oauth_state(
         secret=settings.get_signing_secret(), state=state, provider="google"
     )
-    subject, email, name = await _fetch_oauth_identity(
-        spec, code=code, redirect_uri=_callback_uri(settings, "google")
+    identity = await _fetch_oauth_identity(
+        spec, code=code, redirect_uri=_callback_uri(settings, "google"), settings=settings
     )
     user = _upsert_oauth_user(
-        db, provider="google", subject=subject, email=email, display_name=name
+        db,
+        provider="google",
+        subject=identity.subject,
+        email=identity.email,
+        display_name=identity.display_name,
     )
     return _issue_session_redirect(user=user, settings=settings)
 
@@ -338,6 +408,10 @@ async def google_oauth_callback(
 @router.get("/github")
 def github_oauth_start(
     settings: Annotated[Settings, Depends(get_app_settings)],
+    principal: Annotated[
+        Optional[AuthenticatedPrincipal], Depends(get_session_principal_if_present)
+    ] = None,
+    link: bool = False,
 ) -> RedirectResponse:
     """Start real GitHub OAuth authorization redirect if configured."""
     spec = _get_provider_spec("github", settings)
@@ -347,11 +421,18 @@ def github_oauth_start(
             "Session signing secret is not configured cleanly.",
             code="AUTH_UNCONFIGURED",
         )
+    if link and principal is None:
+        raise UnauthorizedError("Authentication is required to link a GitHub account.")
+    link_user_id = principal.user_id if (link and principal is not None) else None
     params = {
         "client_id": spec.client_id,
         "redirect_uri": _callback_uri(settings, "github"),
         "scope": spec.scope,
-        "state": sign_oauth_state(secret=secret, provider="github"),
+        "state": sign_oauth_state(
+            secret=secret,
+            provider="github",
+            link_user_id=link_user_id,
+        ),
     }
     return RedirectResponse(
         url=f"{spec.authorize_url}?{urlencode(params)}",
@@ -361,20 +442,69 @@ def github_oauth_start(
 
 @router.get("/github/callback")
 async def github_oauth_callback(
-    code: Annotated[str, Query(min_length=1)],
-    state: Annotated[str, Query(min_length=1)],
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_app_settings)],
+    code: Annotated[Optional[str], Query(min_length=1)] = None,
+    state: Annotated[Optional[str], Query(min_length=1)] = None,
+    error: Optional[str] = None,
 ) -> RedirectResponse:
-    """Handle GitHub OAuth callback and issue signed HttpOnly session cookie."""
+    """Handle GitHub OAuth callback, persist encrypted authorization, and set session."""
     spec = _get_provider_spec("github", settings)
-    verify_oauth_state(
+    if error:
+        raise UnauthorizedError("GitHub authorization was denied or cancelled.")
+    if not code or not state:
+        raise UnauthorizedError("Missing GitHub authorization code or state.")
+
+    link_user_id = verify_oauth_state_claims(
         secret=settings.get_signing_secret(), state=state, provider="github"
     )
-    subject, email, name = await _fetch_oauth_identity(
-        spec, code=code, redirect_uri=_callback_uri(settings, "github")
+    identity = await _fetch_oauth_identity(
+        spec, code=code, redirect_uri=_callback_uri(settings, "github"), settings=settings
     )
-    user = _upsert_oauth_user(
-        db, provider="github", subject=subject, email=email, display_name=name
+    if link_user_id is not None:
+        user = db.execute(select(User).where(User.id == link_user_id)).scalar_one_or_none()
+        if user is None:
+            existing_email_user = db.execute(
+                select(User).where(User.email == identity.email)
+            ).scalar_one_or_none()
+            if existing_email_user is not None:
+                raise ConflictError(
+                    "Account email is already bound to a different user identity.",
+                    code="ACCOUNT_CONFLICT",
+                )
+            user = User(
+                id=link_user_id,
+                email=identity.email,
+                display_name=identity.display_name,
+                auth_provider="github",
+                provider_subject=identity.subject,
+                created_at=utc_now(),
+                updated_at=utc_now(),
+            )
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+    else:
+        user = _upsert_oauth_user(
+            db,
+            provider="github",
+            subject=identity.subject,
+            email=identity.email,
+            display_name=identity.display_name,
+        )
+
+    github_service.upsert_github_connection(
+        db,
+        user=user,
+        github_user_id=identity.subject,
+        github_login=identity.login,
+        scopes=identity.scope,
+        access_token=identity.access_token,
+        token_type=identity.token_type,
+        settings=settings,
     )
-    return _issue_session_redirect(user=user, settings=settings)
+    return _issue_session_redirect(
+        user=user,
+        settings=settings,
+        next_path="/repositories" if link_user_id is not None else "",
+    )

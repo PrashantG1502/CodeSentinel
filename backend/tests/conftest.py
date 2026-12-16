@@ -241,6 +241,7 @@ _TEST_TABLES_ORDER = (
     "run_results",
     "verification_runs",
     "workspaces",
+    "github_connections",
     "users",
 )
 

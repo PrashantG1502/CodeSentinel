@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_app_settings, require_runner_auth
 from app.core.config import Settings
 from app.db.session import ensure_session_factory, get_db
+from app.schemas import RunnerSourceAuthRequest, RunnerSourceAuthResponse
 from app.services import ai_service, runner_service
 
 router = APIRouter(
@@ -59,6 +60,25 @@ def heartbeat_endpoint(
         run_id=run_id,
         payload=payload,
         lease_seconds=settings.runner_lease_seconds,
+    )
+
+
+@router.post(
+    "/runs/{run_id}/source-auth",
+    response_model=RunnerSourceAuthResponse,
+)
+def fetch_runner_source_auth_endpoint(
+    run_id: UUID,
+    payload: RunnerSourceAuthRequest,
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
+) -> RunnerSourceAuthResponse:
+    """Authorize and issue ephemeral GitHub clone credentials to the active assigned runner."""
+    return runner_service.issue_runner_source_auth(
+        db,
+        run_id=run_id,
+        runner_id=payload.runner_id,
+        settings=settings,
     )
 
 

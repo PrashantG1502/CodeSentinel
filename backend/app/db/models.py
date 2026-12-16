@@ -80,6 +80,40 @@ class User(Base):
 
     workspaces: Mapped[list[Workspace]] = relationship(back_populates="owner")
     runs: Mapped[list[VerificationRun]] = relationship(back_populates="owner")
+    github_connection: Mapped[Optional[GitHubConnection]] = relationship(
+        back_populates="user",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
+
+
+class GitHubConnection(Base):
+    """Encrypted OAuth token and identity binding for an authorized GitHub account."""
+
+    __tablename__ = "github_connections"
+
+    id: Mapped[UUID] = mapped_column(
+        UUID_TYPE, primary_key=True, default=uuid4
+    )
+    user_id: Mapped[UUID] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
+    )
+    github_user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    github_login: Mapped[str] = mapped_column(String(255), nullable=False)
+    scopes: Mapped[str] = mapped_column(String(512), nullable=False, default="")
+    encrypted_access_token: Mapped[str] = mapped_column(Text, nullable=False)
+    token_type: Mapped[str] = mapped_column(String(32), nullable=False, default="bearer")
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    user: Mapped[User] = relationship(back_populates="github_connection")
 
 
 class Workspace(Base):

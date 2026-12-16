@@ -80,12 +80,18 @@ def create_run_endpoint(
     payload: RunCreateRequest,
     response: Response,
     db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
     principal: Annotated[
         Optional[AuthenticatedPrincipal], Depends(get_optional_principal)
     ],
 ) -> RunCreateResponse:
     """Validate and persist a new verification run."""
-    result, replayed = runs_service.create_run(db, payload, owner=principal)
+    result, replayed = runs_service.create_run(
+        db,
+        payload,
+        owner=principal,
+        settings=settings,
+    )
     if replayed:
         response.status_code = status.HTTP_200_OK
     return result

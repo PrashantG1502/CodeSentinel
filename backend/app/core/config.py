@@ -28,6 +28,95 @@ class ConfigurationError(RuntimeError):
     """Raised when required backend configuration is missing or invalid."""
 
 
+_PLACEHOLDER_PREFIXES = ("your-", "<", "changeme", "replace-me")
+
+
+def _is_placeholder_secret(value: str) -> bool:
+    lowered = value.strip().lower()
+    if not lowered:
+        return True
+    return any(lowered.startswith(prefix) for prefix in _PLACEHOLDER_PREFIXES)
+
+
+def _validate_github_encryption_secret(settings: Settings) -> tuple[Optional[str], dict[str, Any]]:
+    """Validate and resolve GitHub token encryption key without exposing secret values."""
+    dedicated = settings.github_token_encryption_key.get_secret_value().strip()
+    signing = settings.get_signing_secret()
+    is_prod = settings.environment == "production"
+    min_len = 32 if is_prod else 16
+
+    if dedicated:
+        if _is_placeholder_secret(dedicated):
+            return None, {
+                "source": "github_token_encryption_key",
+                "configured": False,
+                "dedicated": True,
+                "min_length": min_len,
+                "error": "GITHUB_TOKEN_ENCRYPTION_KEY appears to be a placeholder value.",
+            }
+        if len(dedicated) < min_len:
+            return None, {
+                "source": "github_token_encryption_key",
+                "configured": False,
+                "dedicated": True,
+                "min_length": min_len,
+                "error": (
+                    f"GITHUB_TOKEN_ENCRYPTION_KEY must be at least {min_len} characters "
+                    f"in environment '{settings.environment}'."
+                ),
+            }
+        if is_prod and signing and dedicated == signing:
+            return None, {
+                "source": "github_token_encryption_key",
+                "configured": False,
+                "dedicated": True,
+                "min_length": min_len,
+                "error": (
+                    "GITHUB_TOKEN_ENCRYPTION_KEY in production must be dedicated and "
+                    "distinct from JWT_SECRET/SESSION_SECRET."
+                ),
+            }
+        return dedicated, {
+            "source": "github_token_encryption_key",
+            "configured": True,
+            "dedicated": True,
+            "min_length": min_len,
+            "error": None,
+        }
+
+    if is_prod:
+        return None, {
+            "source": "unset",
+            "configured": False,
+            "dedicated": False,
+            "min_length": min_len,
+            "error": (
+                "GITHUB_TOKEN_ENCRYPTION_KEY is required in production (at least 32 characters); "
+                "silent fallback to JWT_SECRET/SESSION_SECRET is disabled in production."
+            ),
+        }
+
+    if signing and not _is_placeholder_secret(signing) and len(signing) >= 16:
+        return signing, {
+            "source": "jwt_secret_fallback",
+            "configured": True,
+            "dedicated": False,
+            "min_length": min_len,
+            "error": None,
+        }
+
+    return None, {
+        "source": "unset",
+        "configured": False,
+        "dedicated": False,
+        "min_length": min_len,
+        "error": (
+            "GitHub token encryption key is not configured. Set GITHUB_TOKEN_ENCRYPTION_KEY "
+            "(or JWT_SECRET >= 16 chars for non-production development)."
+        ),
+    }
+
+
 def normalize_postgres_url(raw_url: str) -> str:
     """Validate and normalize a PostgreSQL connection URL for SQLAlchemy + psycopg."""
     cleaned = raw_url.strip()
@@ -181,6 +270,28 @@ class Settings(BaseSettings):
         default=SecretStr(""),
         validation_alias="GITHUB_CLIENT_SECRET",
     )
+    github_oauth_scope: str = Field(
+        default="read:user user:email repo",
+        validation_alias="GITHUB_OAUTH_SCOPE",
+    )
+    github_token_encryption_key: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias="GITHUB_TOKEN_ENCRYPTION_KEY",
+    )
+    github_api_base_url: str = Field(
+        default="https://api.github.com",
+        validation_alias="GITHUB_API_BASE_URL",
+    )
+    github_oauth_base_url: str = Field(
+        default="https://github.com",
+        validation_alias="GITHUB_OAUTH_BASE_URL",
+    )
+    github_api_timeout_seconds: float = Field(
+        default=10.0,
+        ge=1.0,
+        le=60.0,
+        validation_alias="GITHUB_API_TIMEOUT_SECONDS",
+    )
     oauth_redirect_base_url: str = Field(
         default="http://localhost:3001",
         validation_alias="OAUTH_REDIRECT_BASE_URL",
@@ -243,6 +354,18 @@ class Settings(BaseSettings):
         if jwt_val:
             return jwt_val
         return self.session_secret.get_secret_value().strip()
+
+    def get_github_token_encryption_secret(self) -> str:
+        """Return the configured encryption secret for stored GitHub OAuth tokens."""
+        secret, meta = _validate_github_encryption_secret(self)
+        if secret is None:
+            from app.core.errors import ServiceUnavailableError
+
+            raise ServiceUnavailableError(
+                meta["error"] or "GitHub token encryption key is not configured.",
+                code="AUTH_UNCONFIGURED",
+            )
+        return secret
 
 
 @lru_cache(maxsize=1)
@@ -355,6 +478,43 @@ def describe_database_configuration(
     return info
 
 
+def describe_github_token_encryption(settings: Optional[Settings] = None) -> dict[str, Any]:
+    """Return non-secret diagnostic status for GitHub token encryption configuration."""
+    resolved = settings or Settings()
+    _secret, meta = _validate_github_encryption_secret(resolved)
+    return {
+        "environment": resolved.environment,
+        **meta,
+    }
+
+
+def validate_startup_configuration(
+    settings: Settings,
+    *,
+    log: Optional[Any] = None,
+) -> None:
+    """Validate security-critical startup settings without leaking secret values."""
+    enc_meta = describe_github_token_encryption(settings)
+    if settings.environment == "production" and not enc_meta["configured"]:
+        message = str(enc_meta["error"] or "Invalid production encryption configuration.")
+        if log is not None:
+            log.error("Startup configuration validation failed: %s", message)
+        raise ConfigurationError(message)
+
+    if log is not None:
+        if enc_meta["source"] == "jwt_secret_fallback":
+            log.info(
+                "GitHub token encryption using non-production JWT_SECRET fallback (env=%s).",
+                settings.environment,
+            )
+        elif not enc_meta["configured"]:
+            log.warning(
+                "GitHub token encryption unconfigured (env=%s): %s",
+                settings.environment,
+                enc_meta["error"],
+            )
+
+
 def run_config_diagnostic(
     *,
     check_db: bool = False,
@@ -364,6 +524,7 @@ def run_config_diagnostic(
     resolved = settings or Settings()
     report: dict[str, Any] = {
         "database": describe_database_configuration(resolved),
+        "github_token_encryption": describe_github_token_encryption(resolved),
         "api_port": resolved.api_port,
         "environment": resolved.environment,
         "auth_required": resolved.effective_auth_required,

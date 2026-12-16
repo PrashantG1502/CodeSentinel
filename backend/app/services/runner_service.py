@@ -20,9 +20,12 @@ from codesentinel_contracts import (
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings
 from app.core.errors import ConflictError
-from app.db.models import RunResult, VerificationRun, utc_now
-from app.services import findings_service
+from app.core.security import decrypt_provider_token
+from app.db.models import GitHubConnection, RunResult, VerificationRun, utc_now
+from app.schemas import RunnerSourceAuthResponse
+from app.services import findings_service, github_service
 from app.services.runs_service import compute_payload_digest, get_run_or_404
 
 
@@ -339,4 +342,51 @@ def submit_results(
             received_at=result_row.received_at,
         ),
         False,
+    )
+
+
+def issue_runner_source_auth(
+    db: Session,
+    *,
+    run_id: UUID,
+    runner_id: str,
+    settings: Settings,
+) -> RunnerSourceAuthResponse:
+    """Issue short-lived Git clone credentials strictly to the runner owning an active run."""
+    run = get_run_or_404(db, run_id)
+    _validate_runner_ownership(run, runner_id)
+    if run.job_status not in {JobStatus.CLAIMED.value, JobStatus.RUNNING.value}:
+        raise ConflictError(
+            f"Run {run_id} is in status '{run.job_status}' and cannot retrieve source credentials.",
+            code="INVALID_STATE_TRANSITION",
+        )
+
+    if run.owner_user_id is None:
+        return RunnerSourceAuthResponse(authenticated=False)
+
+    gh_parts = github_service.parse_github_repo_full_name(run.repo_url, settings=settings)
+    if gh_parts is None:
+        return RunnerSourceAuthResponse(authenticated=False)
+
+    conn = db.execute(
+        select(GitHubConnection).where(GitHubConnection.user_id == run.owner_user_id)
+    ).scalar_one_or_none()
+    if conn is None:
+        return RunnerSourceAuthResponse(authenticated=False)
+
+    token = decrypt_provider_token(
+        token_blob=conn.encrypted_access_token,
+        secret=settings.get_github_token_encryption_secret(),
+    )
+    github_service.verify_repository_access(
+        token=token,
+        owner=gh_parts[0],
+        repo=gh_parts[1],
+        settings=settings,
+    )
+    return RunnerSourceAuthResponse(
+        authenticated=True,
+        provider="github",
+        username="x-access-token",
+        access_token=token,
     )

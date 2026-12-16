@@ -15,9 +15,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.health import router as health_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.findings import router as findings_router
+from app.api.v1.github import router as github_router
 from app.api.v1.runner import router as runner_router
 from app.api.v1.runs import router as runs_router
-from app.core.config import Settings, get_settings
+from app.core.config import Settings, get_settings, validate_startup_configuration
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.rate_limit import RateLimitDecision
@@ -49,6 +50,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     """Create and configure the CodeSentinel FastAPI application."""
     resolved_settings = settings or get_settings()
     configure_logging(resolved_settings.log_level)
+    validate_startup_configuration(resolved_settings, log=logger)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):  # type: ignore[no-untyped-def]
@@ -108,6 +110,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     register_exception_handlers(app)
     app.include_router(health_router)
     app.include_router(auth_router)
+    app.include_router(github_router)
     app.include_router(runs_router)
     app.include_router(findings_router)
     app.include_router(runner_router)

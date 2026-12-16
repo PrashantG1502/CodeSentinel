@@ -24,9 +24,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import AuthenticatedPrincipal, enforce_run_ownership
+from app.core.config import Settings
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, UnauthorizedError
-from app.db.models import RunResult, User, VerificationRun, Workspace, utc_now
+from app.db.models import GitHubConnection, RunResult, User, VerificationRun, Workspace, utc_now
 from app.schemas import RunListResponse
+from app.services import github_service
 
 
 def ensure_user_for_principal(
@@ -146,6 +148,7 @@ def create_run(
     payload: RunCreateRequest,
     *,
     owner: Optional[AuthenticatedPrincipal] = None,
+    settings: Optional[Settings] = None,
 ) -> tuple[RunCreateResponse, bool]:
     """Create a persistent verification run or replay an idempotent creation."""
     effective_workspace_id: Optional[UUID] = None
@@ -199,6 +202,27 @@ def create_run(
     persisted_owner_id = (
         ensure_user_for_principal(db, owner).id if owner is not None else None
     )
+    if persisted_owner_id is not None and settings is not None:
+        gh_parts = github_service.parse_github_repo_full_name(
+            payload.repo_url, settings=settings
+        )
+        if gh_parts is not None:
+            gh_conn = db.execute(
+                select(GitHubConnection).where(
+                    GitHubConnection.user_id == persisted_owner_id
+                )
+            ).scalar_one_or_none()
+            if gh_conn is not None:
+                gh_token = github_service.get_decrypted_github_token(
+                    db, user_id=persisted_owner_id, settings=settings
+                )
+                github_service.verify_repository_access(
+                    token=gh_token,
+                    owner=gh_parts[0],
+                    repo=gh_parts[1],
+                    settings=settings,
+                )
+
     run = VerificationRun(
         workspace_id=effective_workspace_id,
         owner_user_id=persisted_owner_id,
