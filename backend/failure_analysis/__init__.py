@@ -17,6 +17,7 @@ from .sanitizer import ContextBounds
 from .schemas import (
     AnalysisError,
     AnalysisMeta,
+    ConfidenceLevel,
     EvidenceItem,
     FailureAnalysisRequest,
     FailureAnalysisResponse,
@@ -33,6 +34,7 @@ from .service import (
 __all__ = [
     "AnalysisError",
     "AnalysisMeta",
+    "ConfidenceLevel",
     "ContextBounds",
     "DEFAULT_GEMINI_MODEL",
     "DEFAULT_MAX_OUTPUT_TOKENS",

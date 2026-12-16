@@ -204,6 +204,21 @@ class SuggestedFix:
     def __post_init__(self) -> None:
         object.__setattr__(self, "requires_retest", True)
 
+    def to_proposed_fix(self) -> dict[str, Any]:
+        """
+        Transform SuggestedFix to frontend-compatible ProposedFix.
+
+        Frontend contract (from frontend/src/domain/verification.ts):
+        - summary?: string
+        - diffText: string
+        - affectedFiles: string[]
+        """
+        return {
+            "summary": self.explanation,
+            "diffText": self.patch_diff or "",
+            "affectedFiles": list(self.target_files),
+        }
+
 
 @dataclass(frozen=True)
 class AnalysisError:
@@ -244,3 +259,40 @@ class FailureAnalysisResponse:
     def to_dict(self) -> dict[str, Any]:
         """Serialize response to a JSON-compatible dictionary."""
         return asdict(self)
+
+    def to_ai_explanation(self) -> dict[str, Any]:
+        """
+        Transform FailureAnalysisResponse to frontend-compatible AiExplanation.
+
+        Frontend contract (from frontend/src/domain/verification.ts):
+        - summary: string
+        - rootCause?: string
+        - riskNotes?: string
+        - generatedAt?: string (ISO 8601)
+        """
+        from datetime import datetime, timezone
+
+        explanation: dict[str, Any] = {
+            "summary": self.summary,
+        }
+        if self.likely_cause:
+            explanation["rootCause"] = self.likely_cause
+        if self.limitations:
+            # Combine limitations into risk notes; frontend expects a single string
+            explanation["riskNotes"] = "; ".join(self.limitations)
+        # Add generation timestamp in ISO 8601 format
+        explanation["generatedAt"] = datetime.now(timezone.utc).isoformat()
+        return explanation
+
+    def to_proposed_fix(self) -> dict[str, Any] | None:
+        """
+        Transform FailureAnalysisResponse to frontend-compatible ProposedFix.
+
+        Frontend contract (from frontend/src/domain/verification.ts):
+        - summary?: string
+        - diffText: string
+        - affectedFiles: string[]
+        """
+        if self.suggested_fix is None:
+            return None
+        return self.suggested_fix.to_proposed_fix()

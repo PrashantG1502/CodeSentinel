@@ -1716,5 +1716,197 @@ class TestFailureAnalysisService(unittest.TestCase):
                 self.assertNotIn(secret_fragment, serialized)
 
 
+class TestResponseTransformations(unittest.TestCase):
+    """Unit tests for FailureAnalysisResponse → frontend transformation layer."""
+
+    def setUp(self) -> None:
+        from backend.failure_analysis import (
+            EvidenceItem,
+            FailureAnalysisResponse,
+            SuggestedFix,
+            ConfidenceLevel,
+        )
+        self.EvidenceItem = EvidenceItem
+        self.FailureAnalysisResponse = FailureAnalysisResponse
+        self.SuggestedFix = SuggestedFix
+        self.ConfidenceLevel = ConfidenceLevel
+
+    def test_to_ai_explanation_minimal(self) -> None:
+        """Minimal response with only required fields maps correctly."""
+        resp = self.FailureAnalysisResponse(
+            status="ok",
+            summary="Test failed due to assertion error",
+            observed_evidence=[],
+            likely_cause="Hypothesis: discount_pct not divided by 100",
+            confidence="medium",
+            suggested_fix=None,
+            limitations=["Limited context available"],
+        )
+        explanation = resp.to_ai_explanation()
+        self.assertEqual(explanation["summary"], "Test failed due to assertion error")
+        self.assertEqual(explanation["rootCause"], "Hypothesis: discount_pct not divided by 100")
+        self.assertEqual(explanation["riskNotes"], "Limited context available")
+        self.assertIn("generatedAt", explanation)
+        # Verify ISO 8601 format (accepts Z or +00:00 suffix)
+        self.assertRegex(explanation["generatedAt"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+(?:Z|[+-]\d{2}:\d{2})?$")
+
+    def test_to_ai_explanation_without_likely_cause(self) -> None:
+        """Response without likely_cause omits rootCause."""
+        resp = self.FailureAnalysisResponse(
+            status="ok",
+            summary="Test failed",
+            observed_evidence=[],
+            likely_cause="",
+            confidence="low",
+            suggested_fix=None,
+            limitations=[],
+        )
+        explanation = resp.to_ai_explanation()
+        self.assertEqual(explanation["summary"], "Test failed")
+        self.assertNotIn("rootCause", explanation)
+        self.assertNotIn("riskNotes", explanation)
+        self.assertIn("generatedAt", explanation)
+
+    def test_to_ai_explanation_with_empty_limitations(self) -> None:
+        """Empty limitations list omits riskNotes."""
+        resp = self.FailureAnalysisResponse(
+            status="ok",
+            summary="Test failed",
+            observed_evidence=[],
+            likely_cause="Some cause",
+            confidence="high",
+            suggested_fix=None,
+            limitations=[],
+        )
+        explanation = resp.to_ai_explanation()
+        self.assertIn("rootCause", explanation)
+        self.assertNotIn("riskNotes", explanation)
+
+    def test_to_proposed_fix_with_full_suggested_fix(self) -> None:
+        """SuggestedFix with all fields maps to ProposedFix correctly."""
+        resp = self.FailureAnalysisResponse(
+            status="ok",
+            summary="Test failed",
+            observed_evidence=[],
+            likely_cause="Root cause",
+            confidence="medium",
+            suggested_fix=self.SuggestedFix(
+                explanation="Divide discount_pct by 100.0 to convert percentage to fraction",
+                patch_diff="--- a/src/pricing.py\n+++ b/src/pricing.py\n@@ -1 +1 @@\n-    return price - (price * discount_pct)\n+    return price - (price * (discount_pct / 100.0))",
+                target_files=["src/pricing.py"],
+            ),
+            limitations=[],
+        )
+        proposed = resp.to_proposed_fix()
+        self.assertIsNotNone(proposed)
+        assert proposed is not None
+        self.assertEqual(proposed["summary"], "Divide discount_pct by 100.0 to convert percentage to fraction")
+        self.assertIn("discount_pct / 100.0", proposed["diffText"])
+        self.assertEqual(proposed["affectedFiles"], ["src/pricing.py"])
+
+    def test_to_proposed_fix_with_none_suggested_fix(self) -> None:
+        """Response without suggested_fix returns None."""
+        resp = self.FailureAnalysisResponse(
+            status="ok",
+            summary="Test failed",
+            observed_evidence=[],
+            likely_cause="Root cause",
+            confidence="medium",
+            suggested_fix=None,
+            limitations=[],
+        )
+        proposed = resp.to_proposed_fix()
+        self.assertIsNone(proposed)
+
+    def test_to_proposed_fix_with_empty_patch_diff(self) -> None:
+        """SuggestedFix with empty patch_diff produces empty diffText."""
+        resp = self.FailureAnalysisResponse(
+            status="ok",
+            summary="Test failed",
+            observed_evidence=[],
+            likely_cause="Root cause",
+            confidence="medium",
+            suggested_fix=self.SuggestedFix(
+                explanation="No code change needed",
+                patch_diff="",
+                target_files=["src/config.py"],
+            ),
+            limitations=[],
+        )
+        proposed = resp.to_proposed_fix()
+        self.assertIsNotNone(proposed)
+        assert proposed is not None
+        self.assertEqual(proposed["summary"], "No code change needed")
+        self.assertEqual(proposed["diffText"], "")
+        self.assertEqual(proposed["affectedFiles"], ["src/config.py"])
+
+    def test_to_proposed_fix_with_none_patch_diff(self) -> None:
+        """SuggestedFix with None patch_diff produces empty diffText."""
+        resp = self.FailureAnalysisResponse(
+            status="ok",
+            summary="Test failed",
+            observed_evidence=[],
+            likely_cause="Root cause",
+            confidence="medium",
+            suggested_fix=self.SuggestedFix(
+                explanation="Fix requires manual review",
+                patch_diff=None,
+                target_files=["src/auth.py"],
+            ),
+            limitations=[],
+        )
+        proposed = resp.to_proposed_fix()
+        self.assertIsNotNone(proposed)
+        assert proposed is not None
+        self.assertEqual(proposed["summary"], "Fix requires manual review")
+        self.assertEqual(proposed["diffText"], "")
+        self.assertEqual(proposed["affectedFiles"], ["src/auth.py"])
+
+    def test_suggested_fix_to_proposed_fix_direct(self) -> None:
+        """SuggestedFix.to_proposed_fix() works directly on the dataclass."""
+        fix = self.SuggestedFix(
+            explanation="Update validation logic",
+            patch_diff="--- a/src/validate.py\n+++ b/src/validate.py\n@@ -1 +1 @@\n-    return x > 0\n+    return x >= 0",
+            target_files=["src/validate.py"],
+        )
+        proposed = fix.to_proposed_fix()
+        self.assertEqual(proposed["summary"], "Update validation logic")
+        self.assertIn("x >= 0", proposed["diffText"])
+        self.assertEqual(proposed["affectedFiles"], ["src/validate.py"])
+
+    def test_to_ai_explanation_multiple_limitations_combined(self) -> None:
+        """Multiple limitations are joined with semicolon."""
+        resp = self.FailureAnalysisResponse(
+            status="ok",
+            summary="Test failed",
+            observed_evidence=[],
+            likely_cause="Root cause",
+            confidence="medium",
+            suggested_fix=None,
+            limitations=["Input truncated", "Secrets redacted", "No code diff available"],
+        )
+        explanation = resp.to_ai_explanation()
+        self.assertEqual(
+            explanation["riskNotes"],
+            "Input truncated; Secrets redacted; No code diff available"
+        )
+
+    def test_error_response_transformation(self) -> None:
+        """Error responses (status != ok) still produce valid AiExplanation."""
+        resp = self.FailureAnalysisResponse(
+            status="error",
+            summary="Gemini API quota exceeded",
+            observed_evidence=[],
+            likely_cause="",
+            confidence="none",
+            suggested_fix=None,
+            limitations=["Rate limited by provider"],
+        )
+        explanation = resp.to_ai_explanation()
+        self.assertEqual(explanation["summary"], "Gemini API quota exceeded")
+        self.assertNotIn("rootCause", explanation)
+        self.assertEqual(explanation["riskNotes"], "Rate limited by provider")
+
+
 if __name__ == "__main__":
     unittest.main()
