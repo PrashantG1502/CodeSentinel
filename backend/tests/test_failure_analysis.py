@@ -44,7 +44,11 @@ from backend.failure_analysis.client import (
 from backend.failure_analysis.config import DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS
 from backend.failure_analysis.prompting import SYSTEM_INSTRUCTION, build_user_prompt
 from backend.failure_analysis.sanitizer import bound_text, prepare_bounded_context, redact_secrets
-from backend.failure_analysis.service import NO_EVIDENCE_LIMITATION, UNVERIFIED_LIMITATION
+from backend.failure_analysis.service import (
+    NO_EVIDENCE_LIMITATION,
+    UNVERIFIED_LIMITATION,
+    _strip_code_fence,
+)
 
 
 class _FakeHTTPResponse:
@@ -1390,6 +1394,139 @@ class TestFailureAnalysisService(unittest.TestCase):
                 self.assertIsNotNone(resp.suggested_fix)
                 assert resp.suggested_fix is not None
                 self.assertEqual(resp.suggested_fix.patch_diff, valid_diff.strip("\r\n"))
+
+    def test_validate_diff_git_header_quoted_paths_with_spaces_and_escapes(self) -> None:
+        valid_cases = {
+            "quoted_path_with_space_old": (
+                'diff --git "a/src/my file.py" "b/src/my file.py"\n'
+                '--- "a/src/my file.py"\n'
+                '+++ "b/src/my file.py"\n'
+                "@@ -1 +1 @@\n"
+                "-x = 1\n"
+                "+x = 2\n"
+            ),
+            "quoted_path_with_space_new": (
+                'diff --git "a/src/my new file.py" "b/src/my new file.py"\n'
+                "@@ -1 +1 @@\n"
+                "-x = 1\n"
+                "+x = 2\n"
+            ),
+            "quoted_path_with_backslash": (
+                'diff --git "a/src/path\\\\to\\\\file.py" "b/src/path\\\\to\\\\file.py"\n'
+                "@@ -1 +1 @@\n"
+                "-x = 1\n"
+                "+x = 2\n"
+            ),
+        }
+        for label, valid_diff in valid_cases.items():
+            with self.subTest(accepted=label):
+                resp = self._analyze_patch_diff(valid_diff)
+                self.assertEqual(resp.status, "ok")
+                self.assertIsNotNone(resp.suggested_fix)
+
+    def test_validate_diff_git_header_rejects_ambiguous_and_malformed(self) -> None:
+        rejected_cases = {
+            "bare_diff_git_header": "diff --git\n",
+            "three_unquoted_tokens": "diff --git a/src/foo.py b/src/bar.py extra\n",
+            "quoted_path_extra_token": 'diff --git "a/src/my file.py" "b/src/my file.py" extra\n',
+            "missing_b_path": "diff --git a/src/foo.py\n",
+            "path_traversal_in_old": "diff --git a/../../.env b/src/bar.py\n",
+            "sensitive_env_in_new": 'diff --git a/src/foo.py b/.env\n',
+        }
+        for label, bad_header in rejected_cases.items():
+            with self.subTest(rejected=label):
+                bad_diff = (
+                    bad_header
+                    + "--- a/src/pricing.py\n"
+                    + "+++ b/src/pricing.py\n"
+                    + "@@ -1 +1 @@\n"
+                    + "-x = 1\n"
+                    + "+x = 2\n"
+                )
+                resp = self._analyze_patch_diff(bad_diff)
+                self.assertEqual(resp.status, "error")
+                assert resp.error is not None
+                self.assertEqual(resp.error.code, "MALFORMED_MODEL_OUTPUT")
+
+    def test_code_fence_all_variants_accepted(self) -> None:
+        base_json = _sample_valid_model_json().replace("--- a/src/pricing.py", "--- /dev/null")
+        fence_variants = [
+            "```json\n" + base_json + "\n```",
+            "```JSON\n" + base_json + "\n```\nNote: unverified.",
+            "```json " + base_json + " ```",
+        ]
+        for fenced in fence_variants:
+            with self.subTest(prefix=fenced[:16]):
+                resp = analyze_failure(
+                    self.valid_payload,
+                    config=self.valid_config,
+                    client=_MockModelClient(response_text=fenced),
+                )
+                self.assertEqual(resp.status, "ok")
+                self.assertIsNotNone(resp.suggested_fix)
+                assert resp.suggested_fix is not None
+                self.assertTrue(resp.suggested_fix.requires_retest)
+
+    def test_strip_code_fence_all_seven_cases(self) -> None:
+        base_json = _sample_valid_model_json().replace("--- a/src/pricing.py", "--- /dev/null")
+
+        cases = {
+            "case_A_lowercase_label": "```json\n" + base_json + "\n```",
+            "case_B_uppercase_label": "```JSON\n" + base_json + "\n```",
+            "case_C_unlabeled_fence": "```\n" + base_json + "\n```",
+            "case_D_same_line": "```json " + base_json + " ```",
+            "case_E_leading_prose": "Here is the analysis:\n\n```json\n" + base_json + "\n```",
+            "case_F_trailing_prose": "```json\n" + base_json + "\n```\n\nNote: This analysis is unverified.",
+            "case_G_plain_json": base_json,
+        }
+
+        for label, fenced in cases.items():
+            with self.subTest(case=label):
+                resp = analyze_failure(
+                    self.valid_payload,
+                    config=self.valid_config,
+                    client=_MockModelClient(response_text=fenced),
+                )
+                self.assertEqual(resp.status, "ok", msg=f"{label}: {resp.error}")
+                self.assertIsNotNone(resp.suggested_fix)
+                assert resp.suggested_fix is not None
+                # The first JSON key "summary" must be preserved unchanged.
+                expected_summary = json.loads(base_json)["summary"]
+                self.assertEqual(resp.summary, expected_summary)
+                # The value of the first key must remain unchanged.
+                self.assertIn("test_discount_total failed", resp.summary)
+
+    def test_strip_code_fence_preserves_first_json_key(self) -> None:
+        simple_json = '{"summary": "Failure detected", "likely_cause": "Root cause"}'
+        unlabeled = "```\n" + simple_json + "\n```"
+        cleaned = _strip_code_fence(unlabeled)
+        parsed = json.loads(cleaned)
+        self.assertEqual(parsed["summary"], "Failure detected")
+        self.assertEqual(parsed["likely_cause"], "Root cause")
+
+    def test_strip_code_fence_leading_prose_excluded(self) -> None:
+        simple_json = '{"summary": "Failure detected"}'
+        with_prose = "Some explanation here.\n```json\n" + simple_json + "\n```"
+        cleaned = _strip_code_fence(with_prose)
+        self.assertNotIn("Some explanation here", cleaned)
+        self.assertEqual(json.loads(cleaned)["summary"], "Failure detected")
+
+    def test_strip_code_fence_trailing_prose_excluded(self) -> None:
+        simple_json = '{"summary": "Failure detected"}'
+        with_prose = "```json\n" + simple_json + "\n```\nNote: unverified."
+        cleaned = _strip_code_fence(with_prose)
+        self.assertNotIn("Note: unverified", cleaned)
+        self.assertEqual(json.loads(cleaned)["summary"], "Failure detected")
+
+    def test_strip_code_fence_plain_json_unchanged(self) -> None:
+        simple_json = '{"summary": "Failure detected"}'
+        self.assertEqual(_strip_code_fence(simple_json), simple_json)
+
+    def test_strip_code_fence_unlabeled_retains_summary_key(self) -> None:
+        simple_json = '{"summary": "Failure detected"}'
+        fenced = "```\n" + simple_json + "\n```"
+        cleaned = _strip_code_fence(fenced)
+        self.assertEqual(json.loads(cleaned)["summary"], "Failure detected")
 
     def test_patch_diff_preserves_password_variable_and_rejects_detected_secrets(
         self,

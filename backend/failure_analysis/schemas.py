@@ -140,6 +140,23 @@ class FailureAnalysisRequest:
         if not isinstance(payload, Mapping):
             raise RequestValidationError("Request payload must be a JSON object.")
 
+        allowed_keys = {
+            "test_name",
+            "failure_message",
+            "logs",
+            "code_snippet",
+            "code_diff",
+            "file_path",
+            "language",
+            "exit_code",
+            "run_id",
+        }
+        unknown_keys = set(payload.keys()) - allowed_keys
+        if unknown_keys:
+            raise RequestValidationError(
+                f"Unexpected fields in request payload: {', '.join(sorted(unknown_keys))}"
+            )
+
         raw_test_name = payload.get("test_name")
         if not isinstance(raw_test_name, str):
             raise RequestValidationError("Field 'test_name' must be a string.")

@@ -64,6 +64,36 @@ _FENCE_OPEN_RE = re.compile(r"^```(?:json)?\s*", re.IGNORECASE)
 _HUNK_HEADER_RE = re.compile(
     r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@(?:\s.*)?$"
 )
+
+# Recognized code-fence language labels. Only these are stripped from the
+# opening fence; arbitrary first words (e.g. JSON keys such as "summary")
+# are never removed, which would corrupt the extracted content.
+_LANGUAGE_LABELS = frozenset(
+    {
+        "json",
+        "javascript",
+        "js",
+        "python",
+        "py",
+        "ts",
+        "tsx",
+        "jsx",
+        "diff",
+        "patch",
+        "text",
+        "markdown",
+        "yaml",
+        "toml",
+        "ini",
+        "cfg",
+        "sh",
+        "bash",
+        "sql",
+        "html",
+        "css",
+        "xml",
+    }
+)
 _NO_NEWLINE_MARKER = "\\ No newline at end of file"
 _GIT_METADATA_PREFIXES = (
     "index ",
@@ -83,21 +113,36 @@ _GIT_RENAME_COPY_PREFIXES = (
 
 
 def _strip_code_fence(raw_text: str) -> str:
+    """Strip leading prose and return the content of a fenced code block.
+
+    If explanatory prose appears before the opening ```, the function
+    locates the first fence marker and returns everything from that point
+    onward, excluding the opening fence and any recognized language specifier.
+    Trailing prose after the closing fence is also discarded.
+
+    Only recognized language labels (e.g. ``json``, ``python``) are removed
+    from the opening fence. An arbitrary first word such as a JSON key
+    (e.g. ``summary``) is never stripped, so unlabeled fenced JSON is
+    preserved intact.
+    """
+    import re
+
     stripped = raw_text.strip()
-    if not stripped.startswith("```"):
-        return stripped
-
-    lines = stripped.splitlines()
-    if len(lines) == 1:
-        inner = _FENCE_OPEN_RE.sub("", stripped, count=1)
-        if inner.endswith("```"):
-            return inner[:-3].strip()
-        return stripped
-
-    for idx in range(1, len(lines)):
-        if lines[idx].strip() == "```":
-            return "\n".join(lines[1:idx]).strip()
-
+    fence_idx = stripped.find("```")
+    if fence_idx >= 0:
+        inner = stripped[fence_idx:]
+        # Remove the opening fence marker (```).
+        after_open = inner[3:].lstrip()
+        # Strip only a recognized language label (case-insensitive).
+        label_match = re.match(r"^([a-zA-Z][a-zA-Z0-9_+-]*)\s*", after_open)
+        if label_match and label_match.group(1).lower() in _LANGUAGE_LABELS:
+            after_open = after_open[label_match.end() :].lstrip()
+        # Strip trailing closing fence and any explanatory text after it.
+        close_idx = after_open.find("```")
+        if close_idx >= 0:
+            return after_open[:close_idx].strip()
+        return after_open.strip()
+    # No fence found; return original (preserving existing fallback)
     return stripped
 
 
@@ -158,8 +203,10 @@ def _validate_diff_git_header(line: str) -> tuple[str, str]:
         tokens = shlex.split(rest)
     except ValueError as exc:
         raise MalformedModelOutputError(f"Malformed diff --git header: {exc}") from exc
+
     if len(tokens) != 2:
         raise MalformedModelOutputError("Malformed diff --git header: expected two paths.")
+
     old_path = _strip_diff_prefix(tokens[0], "a/")
     new_path = _strip_diff_prefix(tokens[1], "b/")
     try:
@@ -420,6 +467,10 @@ def _parse_suggested_fix(
         if isinstance(patch_diff, str) and patch_diff.strip()
         else None
     )
+    if cleaned_diff is not None and "\x00" in cleaned_diff:
+        raise MalformedModelOutputError(
+            "Patch diff contains null bytes, which are not allowed."
+        )
     if cleaned_diff is not None and contains_patch_secret(cleaned_diff, extra_secrets):
         raise MalformedModelOutputError(
             "Suggested patch_diff contained a detected secret or credential and was rejected."
