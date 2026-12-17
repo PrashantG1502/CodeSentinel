@@ -1,124 +1,162 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { FolderGit2, LayoutDashboard, Menu, Settings, ShieldCheck, X } from 'lucide-react';
-import { NavLink, useLocation } from 'react-router-dom';
-import './AppShell.css';
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { NavLink } from "react-router-dom";
+import { fetchAuthProviders, fetchCurrentUser } from "../../api/auth";
+import { fetchHealth } from "../../api/runs";
+import type { ThemePreference } from "../../hooks/useTheme";
+import type { AuthenticatedUserResponse } from "../../types/contracts";
 
-export interface AppShellProps {
-  pageTitle: string;
-  headerActions?: ReactNode;
+interface AppShellProps {
+  themePreference: ThemePreference;
+  resolvedTheme: "light" | "dark";
+  onCycleTheme: () => void;
   children: ReactNode;
 }
 
-interface NavItem {
-  to: string;
-  label: string;
-  end?: boolean;
-  icon: typeof LayoutDashboard;
-}
+export function AppShell({
+  themePreference,
+  resolvedTheme,
+  onCycleTheme,
+  children,
+}: AppShellProps) {
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [apiHealthy, setApiHealthy] = useState<boolean | null>(null);
+  const [currentUser, setCurrentUser] = useState<AuthenticatedUserResponse | null>(null);
 
-const NAV_ITEMS: NavItem[] = [
-  { to: '/', label: 'Dashboard', end: true, icon: LayoutDashboard },
-  { to: '/repositories', label: 'Repositories', icon: FolderGit2 },
-  { to: '/settings', label: 'Settings', icon: Settings },
-];
-
-export function AppShell({ pageTitle, headerActions, children }: AppShellProps) {
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const location = useLocation();
-
-  useEffect(() => {
-    setMobileNavOpen(false);
-  }, [location.pathname]);
-
-  useEffect(() => {
-    if (!mobileNavOpen) {
-      return;
+  const loadHeaderStatus = useCallback(async () => {
+    try {
+      const health = await fetchHealth();
+      setApiHealthy(health?.status === "ok" && health?.database === "ok");
+    } catch {
+      setApiHealthy(false);
     }
 
+    try {
+      const providersStatus = await fetchAuthProviders();
+      if (providersStatus?.session_authenticated) {
+        const profile = await fetchCurrentUser();
+        setCurrentUser(profile ?? null);
+      } else {
+        setCurrentUser(null);
+      }
+    } catch {
+      setCurrentUser(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadHeaderStatus();
+    const handler = () => {
+      void loadHeaderStatus();
+    };
+    window.addEventListener("codesentinel:auth-changed", handler);
+    return () => window.removeEventListener("codesentinel:auth-changed", handler);
+  }, [loadHeaderStatus]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) {
+      return;
+    }
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setMobileNavOpen(false);
+      if (event.key === "Escape") {
+        setMobileMenuOpen(false);
       }
     };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [mobileNavOpen]);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [mobileMenuOpen]);
 
   return (
-    <div className="cs-shell">
-      {mobileNavOpen && (
-        <div
-          className="cs-drawer-backdrop"
-          aria-hidden="true"
-          onClick={() => setMobileNavOpen(false)}
-        />
-      )}
-
-      <aside
-        id="primary-sidebar"
-        className={`cs-sidebar${mobileNavOpen ? ' cs-sidebar--open' : ''}`}
-        aria-label="Sidebar"
-      >
-        <div>
-          <div className="cs-sidebar-brand">
-            <span className="cs-brand-mark" aria-hidden="true">
-              <ShieldCheck size={18} />
-            </span>
-            <div className="cs-brand-text">
-              <span className="cs-brand-name">CodeSentinel</span>
-              <span className="cs-brand-subtitle">Verification Console</span>
-            </div>
-            <button
-              type="button"
-              className="cs-sidebar-close"
-              aria-label="Close navigation menu"
-              onClick={() => setMobileNavOpen(false)}
-            >
-              <X size={16} aria-hidden="true" />
-            </button>
-          </div>
-
-          <nav aria-label="Primary navigation">
-            <ul className="cs-nav-list">
-              {NAV_ITEMS.map(({ to, label, end, icon: Icon }) => (
-                <li key={to}>
-                  <NavLink to={to} end={end} className="cs-nav-link">
-                    <Icon size={17} aria-hidden="true" />
-                    <span>{label}</span>
-                  </NavLink>
-                </li>
-              ))}
-            </ul>
-          </nav>
+    <div className="app-shell">
+      <header className="app-header">
+        <div className="header-left">
+          <button
+            type="button"
+            className="btn btn-sm mobile-menu-btn"
+            aria-label="Toggle navigation"
+            aria-expanded={mobileMenuOpen}
+            onClick={() => setMobileMenuOpen((v) => !v)}
+          >
+            Menu
+          </button>
+          <NavLink to="/" className="brand-link">
+            <span>CodeSentinel</span>
+          </NavLink>
+          <span
+            className={`badge ${
+              apiHealthy === null
+                ? "badge-neutral"
+                : apiHealthy
+                  ? "badge-success"
+                  : "badge-error"
+            }`}
+            title="Backend & PostgreSQL readiness (/health)"
+          >
+            {apiHealthy === null
+              ? "api: checking"
+              : apiHealthy
+                ? "api: ready"
+                : "api: offline"}
+          </span>
         </div>
 
-        <div className="cs-sidebar-footer">
-          <span>Option A · Local Isolated Runner</span>
+        <div className="header-right">
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={onCycleTheme}
+            aria-label={`Theme: ${themePreference}`}
+          >
+            Theme: {themePreference} ({resolvedTheme})
+          </button>
+          <NavLink to="/signin" className="btn btn-sm">
+            {currentUser ? currentUser.display_name : "Account"}
+          </NavLink>
         </div>
-      </aside>
+      </header>
 
-      <div className="cs-main-column">
-        <header className="cs-header">
-          <div className="cs-header-left">
-            <button
-              type="button"
-              className="cs-menu-toggle"
-              aria-label={mobileNavOpen ? 'Close navigation menu' : 'Open navigation menu'}
-              aria-expanded={mobileNavOpen}
-              aria-controls="primary-sidebar"
-              onClick={() => setMobileNavOpen((prev) => !prev)}
-            >
-              <Menu size={18} aria-hidden="true" />
-            </button>
-            <h1 className="cs-page-title">{pageTitle}</h1>
-          </div>
+      <div className="app-body">
+        <aside
+          className={`app-sidebar ${mobileMenuOpen ? "open" : ""}`}
+          aria-label="Primary navigation"
+        >
+          <NavLink
+            to="/"
+            end
+            className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}
+            onClick={() => setMobileMenuOpen(false)}
+          >
+            Dashboard
+          </NavLink>
+          <NavLink
+            to="/run/new"
+            className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}
+            onClick={() => setMobileMenuOpen(false)}
+          >
+            New Verification Run
+          </NavLink>
+          <NavLink
+            to="/repositories"
+            className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}
+            onClick={() => setMobileMenuOpen(false)}
+          >
+            Repositories
+          </NavLink>
+          <NavLink
+            to="/settings"
+            className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}
+            onClick={() => setMobileMenuOpen(false)}
+          >
+            Settings
+          </NavLink>
+        </aside>
 
-          {headerActions && <div className="cs-header-actions">{headerActions}</div>}
-        </header>
-
-        <main className="cs-main-content">{children}</main>
+        <main className="app-main">{children}</main>
       </div>
+
+      <footer className="app-footer">
+        <span>CodeSentinel — Isolated Local Runner &amp; Grounded AI Analysis</span>
+        <span>Contracts: /api/v1</span>
+      </footer>
     </div>
   );
 }

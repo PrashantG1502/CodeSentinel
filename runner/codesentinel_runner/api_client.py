@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
 import time
 from typing import Any, Optional
@@ -124,6 +126,38 @@ class RunnerApiClient:
 
         self._raise_for_status(response, "claim")
         return RunnerClaimResponse.model_validate(response.json())
+
+    def fetch_source_auth(self, run_id: UUID) -> Optional[tuple[str, str]]:
+        """Fetch ephemeral source clone credentials for an active run, if authorized."""
+        body = json.dumps({"runner_id": self._settings.runner_id})
+        try:
+            response = self._client.post(
+                f"/api/v1/runner/runs/{run_id}/source-auth",
+                content=body,
+                headers=self._auth_headers(),
+            )
+        except httpx.HTTPError as exc:
+            raise RunnerApiError(
+                f"Failed to fetch source auth for run {run_id}: {type(exc).__name__}"
+            ) from exc
+
+        if response.status_code == 404:
+            return None
+
+        self._raise_for_status(response, "source_auth")
+        payload = response.json()
+        if not isinstance(payload, dict) or not payload.get("authenticated"):
+            return None
+
+        username = str(payload.get("username") or "x-access-token").strip()
+        token = str(payload.get("access_token") or "").strip()
+        if not token:
+            return None
+
+        register_redacted_secret(token)
+        encoded_basic = base64.b64encode(f"{username}:{token}".encode("utf-8")).decode("ascii")
+        register_redacted_secret(encoded_basic)
+        return username, token
 
     def send_heartbeat(
         self,

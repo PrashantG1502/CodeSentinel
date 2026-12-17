@@ -15,7 +15,14 @@ export default defineConfig(({ mode }) => {
           target: apiProxyTarget,
           changeOrigin: true,
         },
+        '/health': {
+          target: apiProxyTarget,
+          changeOrigin: true,
+        },
       },
+    },
+    preview: {
+      port: 3000,
     },
     test: {
       environment: 'jsdom',

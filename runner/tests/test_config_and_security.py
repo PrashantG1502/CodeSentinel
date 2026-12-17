@@ -163,3 +163,24 @@ def test_sandbox_bounded_stream_draining_prevents_overflow(
     assert result.exit_code == 0
     assert result.logs_truncated is True
     assert len(result.logs_excerpt.encode("utf-8")) <= 1024
+
+
+def test_docker_image_flag_injection_and_mount_comma_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="unsafe characters"):
+        RunnerSettings(
+            RUNNER_AUTH_TOKEN="token-123",
+            RUNNER_PYTHON_IMAGE="--privileged",
+        )
+
+    settings = RunnerSettings(RUNNER_AUTH_TOKEN="token-123")
+    executor = DockerSandboxExecutor(settings)
+    comma_dir = tmp_path / "repo,readonly=false"
+    comma_dir.mkdir()
+    with pytest.raises(SandboxUnavailableError, match="unsafe for container bind mount"):
+        executor.build_docker_command(
+            run_id=uuid4(),
+            repo_dir=comma_dir,
+            check=SUPPORTED_CHECKS["pytest"],
+            container_name="codesentinel-comma-test",
+        )
+
