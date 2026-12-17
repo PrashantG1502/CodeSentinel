@@ -1,10 +1,10 @@
-
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildApiUrl,
   CodeSentinelApiError,
   setStoredAccessToken,
 } from "../api/client";
+import { disconnectGitHub } from "../api/github";
 import {
   cancelRun,
   createRun,
@@ -265,5 +265,43 @@ describe("Frontend API Client", () => {
       status: "accepted",
       resolution_note: "Reviewed and accepted.",
     });
+  });
+
+  it("handles 204 No Content cleanly for disconnectGitHub without parsing JSON", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "UNAUTHORIZED",
+              message: "Authentication credentials are required.",
+              details: [],
+              request_id: "req-204-err",
+            },
+          }),
+          { status: 401, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    await expect(disconnectGitHub()).resolves.toBeUndefined();
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "http://localhost:3001/api/v1/github/connection",
+      expect.objectContaining({
+        method: "DELETE",
+        credentials: "include",
+      })
+    );
+
+    await expect(disconnectGitHub()).rejects.toMatchObject({
+      name: "CodeSentinelApiError",
+      status: 401,
+      code: "UNAUTHORIZED",
+      message: "Authentication credentials are required.",
+      requestId: "req-204-err",
+    } satisfies Partial<CodeSentinelApiError>);
   });
 });

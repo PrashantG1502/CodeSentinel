@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { CodeSentinelApiError } from "../api/client";
 import {
   cancelRun,
   getRunAiAnalysis,
@@ -27,6 +28,11 @@ import {
 } from "../types/contracts";
 
 const POLL_INTERVAL_MS = 2000;
+const MAX_POST_TERMINAL_AI_POLLS = 10;
+
+function isNotFoundError(err: unknown): boolean {
+  return err instanceof CodeSentinelApiError && err.status === 404;
+}
 
 export function RunDetailPage() {
   const { id: runId = "" } = useParams();
@@ -41,46 +47,84 @@ export function RunDetailPage() {
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [cancelError, setCancelError] = useState<unknown>(null);
+  const [findingsError, setFindingsError] = useState<unknown>(null);
+  const [aiError, setAiError] = useState<unknown>(null);
+  const [aiPollAttempts, setAiPollAttempts] = useState(0);
+  const activeRunIdRef = useRef(runId);
+  const enrichmentInFlightRef = useRef(false);
+
+  activeRunIdRef.current = runId;
+
+  const fetchEnrichment = useCallback(async (targetRunId: string) => {
+    if (!targetRunId || enrichmentInFlightRef.current) return;
+    enrichmentInFlightRef.current = true;
+    try {
+      const [findingsSettlement, aiSettlement] = await Promise.allSettled([
+        getRunFindings(targetRunId),
+        getRunAiAnalysis(targetRunId),
+      ]);
+      if (activeRunIdRef.current !== targetRunId) return;
+
+      if (findingsSettlement.status === "fulfilled") {
+        setFindingsError(null);
+        if (Array.isArray(findingsSettlement.value?.items)) {
+          setPersistedFindings(findingsSettlement.value.items);
+        } else {
+          setPersistedFindings(null);
+        }
+      } else if (isNotFoundError(findingsSettlement.reason)) {
+        setFindingsError(null);
+        setPersistedFindings(null);
+      } else {
+        setFindingsError(findingsSettlement.reason);
+      }
+
+      if (aiSettlement.status === "fulfilled") {
+        setAiError(null);
+        if (
+          aiSettlement.value &&
+          typeof aiSettlement.value.analysis_status === "string"
+        ) {
+          setAiAnalysis(aiSettlement.value);
+        } else {
+          setAiAnalysis(null);
+        }
+      } else if (isNotFoundError(aiSettlement.reason)) {
+        setAiError(null);
+        setAiAnalysis(null);
+      } else {
+        setAiError(aiSettlement.reason);
+      }
+    } finally {
+      enrichmentInFlightRef.current = false;
+    }
+  }, []);
 
   const fetchRunDetails = useCallback(async () => {
     if (!runId) return;
+    const targetRunId = runId;
     try {
       const [nextStatus, nextResults] = await Promise.all([
-        getRunStatus(runId),
-        getRunResults(runId),
+        getRunStatus(targetRunId),
+        getRunResults(targetRunId),
       ]);
+      if (activeRunIdRef.current !== targetRunId) return;
+
       setStatusData(nextStatus);
       setResultsData(nextResults);
       setError(null);
       addRunId(nextStatus.run_id);
 
-      const [findingsSettlement, aiSettlement] = await Promise.allSettled([
-        getRunFindings(runId),
-        getRunAiAnalysis(runId),
-      ]);
-      if (
-        findingsSettlement.status === "fulfilled" &&
-        Array.isArray(findingsSettlement.value?.items)
-      ) {
-        setPersistedFindings(findingsSettlement.value.items);
-      } else {
-        setPersistedFindings(null);
-      }
-      if (
-        aiSettlement.status === "fulfilled" &&
-        aiSettlement.value &&
-        typeof aiSettlement.value.analysis_status === "string"
-      ) {
-        setAiAnalysis(aiSettlement.value);
-      } else {
-        setAiAnalysis(null);
-      }
+      await fetchEnrichment(targetRunId);
     } catch (err) {
+      if (activeRunIdRef.current !== targetRunId) return;
       setError(err);
     } finally {
-      setLoading(false);
+      if (activeRunIdRef.current === targetRunId) {
+        setLoading(false);
+      }
     }
-  }, [runId, addRunId]);
+  }, [runId, addRunId, fetchEnrichment]);
 
   useEffect(() => {
     setLoading(true);
@@ -89,6 +133,11 @@ export function RunDetailPage() {
     setPersistedFindings(null);
     setAiAnalysis(null);
     setError(null);
+    setCancelError(null);
+    setFindingsError(null);
+    setAiError(null);
+    setAiPollAttempts(0);
+    enrichmentInFlightRef.current = false;
     void fetchRunDetails();
   }, [fetchRunDetails]);
 
@@ -102,6 +151,24 @@ export function RunDetailPage() {
 
     return () => window.clearInterval(timer);
   }, [statusData, fetchRunDetails]);
+
+  const shouldPollPostTerminalAi =
+    statusData !== null &&
+    (statusData.job_status === "completed" || statusData.job_status === "failed") &&
+    aiAnalysis === null &&
+    aiError === null &&
+    aiPollAttempts < MAX_POST_TERMINAL_AI_POLLS;
+
+  useEffect(() => {
+    if (!shouldPollPostTerminalAi || !runId) return;
+
+    const timer = window.setTimeout(() => {
+      setAiPollAttempts((prev) => prev + 1);
+      void fetchEnrichment(runId);
+    }, POLL_INTERVAL_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [shouldPollPostTerminalAi, aiPollAttempts, runId, fetchEnrichment]);
 
   const handleCancel = async () => {
     if (!runId) return;
@@ -158,7 +225,10 @@ export function RunDetailPage() {
           <button
             type="button"
             className="btn btn-sm"
-            onClick={() => void fetchRunDetails()}
+            onClick={() => {
+              setAiPollAttempts(0);
+              void fetchRunDetails();
+            }}
           >
             Refresh
           </button>
@@ -255,8 +325,25 @@ export function RunDetailPage() {
 
       {resultsData ? (
         <>
-          <AiAnalysisPanel analysis={aiAnalysis} isTerminal={isTerminal} />
+          <AiAnalysisPanel
+            analysis={aiAnalysis}
+            isTerminal={isTerminal}
+            isPollingAi={shouldPollPostTerminalAi}
+            error={aiError}
+            onRetry={() => {
+              setAiError(null);
+              setAiPollAttempts(0);
+              void fetchEnrichment(runId);
+            }}
+          />
           <ChecksTable checks={resultsData.checks} />
+          <ErrorBanner
+            error={findingsError}
+            onRetry={() => {
+              setFindingsError(null);
+              void fetchEnrichment(runId);
+            }}
+          />
           <FindingsPanel
             findings={displayedFindings}
             onUpdateStatus={handleUpdateFindingStatus}

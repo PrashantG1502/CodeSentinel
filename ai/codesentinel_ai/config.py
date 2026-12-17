@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_AI_DIR = Path(__file__).resolve().parents[1]
+_REPO_ROOT = _AI_DIR.parent
+DEFAULT_AI_ENV_FILES: tuple[Path, ...] = (
+    _REPO_ROOT / ".env",
+    _REPO_ROOT / ".env.local",
+    _REPO_ROOT / "backend" / ".env",
+)
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _MODEL_ID_RE = re.compile(r"^[a-zA-Z0-9._:/-]+$")
@@ -38,7 +47,7 @@ class AiSettings(BaseSettings):
     """Environment-driven settings for the AI findings analyzer."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=DEFAULT_AI_ENV_FILES,
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
@@ -51,6 +60,11 @@ class AiSettings(BaseSettings):
     api_key: SecretStr = Field(
         default=SecretStr(""),
         validation_alias="AI_API_KEY",
+    )
+    gemini_api_key: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias="GEMINI_API_KEY",
+        exclude=True,
     )
     model: str = Field(
         default="gpt-4o-mini",
@@ -98,8 +112,12 @@ class AiSettings(BaseSettings):
     @model_validator(mode="after")
     def _apply_provider_defaults_and_checks(self) -> AiSettings:
         if self.provider == "gemini":
+            if not self.api_key.get_secret_value().strip():
+                fallback_key = self.gemini_api_key.get_secret_value().strip()
+                if fallback_key:
+                    self.api_key = SecretStr(fallback_key)
             if "model" not in self.model_fields_set:
-                self.model = "gemini-2.0-flash"
+                self.model = "gemini-3.1-flash-lite"
             if "base_url" not in self.model_fields_set:
                 self.base_url = "https://generativelanguage.googleapis.com/v1beta"
             if not _GEMINI_MODEL_ID_RE.match(self.model) or ".." in self.model:

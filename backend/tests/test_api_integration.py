@@ -449,3 +449,94 @@ def test_expired_lease_commit_sha_mismatch_and_bounded_logs(
         assert results.logs_truncated is True
         assert results.logs_excerpt is not None
         assert len(results.logs_excerpt.encode("utf-8")) <= 1024
+
+
+def test_canonical_runner_worker_end_to_end_with_real_backend_and_fail_closed_docker(
+    client: httpx.Client,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Canonical RunnerApiClient + RunnerWorker integrates cleanly with real /api/v1/runner/* routes."""
+    from codesentinel_runner.api_client import RunnerApiClient
+    from codesentinel_runner.config import RunnerSettings
+    from codesentinel_runner.sandbox import DockerSandboxExecutor, SandboxExecutionResult
+    from codesentinel_runner.worker import RunnerWorker
+    from codesentinel_runner.workspace import GitWorkspaceManager
+
+    class _TestClientTransport(httpx.BaseTransport):
+        def handle_request(self, request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if request.url.query:
+                path = f"{path}?{request.url.query.decode('ascii')}"
+            resp = client.request(
+                method=request.method,
+                url=path,
+                headers=dict(request.headers),
+                content=request.content,
+            )
+            return httpx.Response(
+                status_code=resp.status_code,
+                headers=dict(resp.headers),
+                content=resp.content,
+            )
+
+    runner_settings = RunnerSettings(
+        RUNNER_ID="canonical-runner-01",
+        RUNNER_API_BASE_URL="http://testserver",
+        RUNNER_AUTH_TOKEN="test-runner-secret-token-0123456789",
+        RUNNER_WORKDIR=tmp_path / "runner-work",
+        RUNNER_DOCKER_BIN="nonexistent-docker-binary-for-fail-closed-test",
+        _env_file=None,
+    )
+
+    # 1. Success path with mocked workspace & sandbox against real backend + PostgreSQL.
+    run_1 = _create_sample_run(client, commit_sha=SHA_1)["run_id"]
+
+    class _StubWorkspace(GitWorkspaceManager):
+        def clone_and_checkout(self, *, repo_url, commit_sha, repo_dir, empty_hooks_dir, git_auth=None):
+            repo_dir.mkdir(parents=True, exist_ok=True)
+            (repo_dir / "pyproject.toml").write_text("[project]\nname='demo'\n", encoding="utf-8")
+            return commit_sha
+
+    class _StubSandbox:
+        def execute_check(self, *, run_id, repo_dir, check, timeout_seconds, cancel_event):
+            return SandboxExecutionResult(
+                check_name=check.name,
+                exit_code=0,
+                duration_ms=25,
+                logs_excerpt=f"{check.name} ok",
+                logs_truncated=False,
+            )
+
+    api_client = RunnerApiClient(runner_settings, transport=_TestClientTransport())
+    try:
+        worker = RunnerWorker(
+            runner_settings,
+            api_client=api_client,
+            workspace_manager=_StubWorkspace(tmp_path / "runner-work"),
+            sandbox_executor=_StubSandbox(),  # type: ignore[arg-type]
+        )
+        assert worker.run_once() is True
+
+        status_1 = client.get(f"/api/v1/runs/{run_1}").json()
+        assert status_1["job_status"] == "completed"
+        assert status_1["test_outcome"] == "passed"
+        results_1 = client.get(f"/api/v1/runs/{run_1}/results").json()
+        assert len(results_1["checks"]) == 2
+
+        # 2. Real DockerSandboxExecutor fails closed (SANDBOX_UNAVAILABLE) when Docker is absent.
+        run_2 = _create_sample_run(client, commit_sha=SHA_2)["run_id"]
+        fail_closed_worker = RunnerWorker(
+            runner_settings,
+            api_client=api_client,
+            workspace_manager=_StubWorkspace(tmp_path / "runner-work"),
+            sandbox_executor=DockerSandboxExecutor(runner_settings),
+        )
+        assert fail_closed_worker.run_once() is True
+
+        status_2 = client.get(f"/api/v1/runs/{run_2}").json()
+        assert status_2["job_status"] == "failed"
+        assert status_2["test_outcome"] == "unverified"
+        assert status_2["error_code"] == "SANDBOX_UNAVAILABLE"
+    finally:
+        api_client.close()

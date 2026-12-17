@@ -1,4 +1,5 @@
 import type { RunAiAnalysisResponse } from "../../types/contracts";
+import { ErrorBanner } from "../common/ErrorBanner";
 
 function analysisTone(status: string): string {
   switch (status) {
@@ -15,10 +16,18 @@ function analysisTone(status: string): string {
 export function AiAnalysisPanel({
   analysis,
   isTerminal,
+  isPollingAi = false,
+  error = null,
+  onRetry,
 }: {
   analysis: RunAiAnalysisResponse | null;
   isTerminal: boolean;
+  isPollingAi?: boolean;
+  error?: unknown;
+  onRetry?: () => void;
 }) {
+  const awaitingAi = !isTerminal || isPollingAi;
+
   return (
     <div className="card stack" data-testid="ai-analysis-panel">
       <div className="row-between">
@@ -28,9 +37,11 @@ export function AiAnalysisPanel({
             <span className={`badge ${analysisTone(analysis.analysis_status)}`}>
               ai: {analysis.analysis_status}
             </span>
+          ) : error ? (
+            <span className="badge badge-warning">ai: error</span>
           ) : (
             <span className="badge badge-neutral">
-              {isTerminal ? "ai: unavailable" : "ai: awaiting completion"}
+              {awaitingAi ? "ai: awaiting completion" : "ai: unavailable"}
             </span>
           )}
         </div>
@@ -42,12 +53,18 @@ export function AiAnalysisPanel({
         ) : null}
       </div>
 
+      <ErrorBanner error={error} onRetry={onRetry} />
+
       {!analysis ? (
-        <div className="help-text">
-          {isTerminal
-            ? "No persisted AI analysis record is available for this run."
-            : "AI analysis runs after isolated test execution finishes."}
-        </div>
+        !error ? (
+          <div className="help-text">
+            {awaitingAi
+              ? isTerminal
+                ? "AI analysis is finalizing..."
+                : "AI analysis runs after isolated test execution finishes."
+              : "No persisted AI analysis record is available for this run."}
+          </div>
+        ) : null
       ) : (
         <div className="stack">
           <div

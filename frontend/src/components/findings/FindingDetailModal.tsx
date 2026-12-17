@@ -32,16 +32,29 @@ export function FindingDetailModal({
   const [saving, setSaving] = useState(false);
   const [updateError, setUpdateError] = useState<unknown>(null);
 
+  const findingKey = finding
+    ? (finding.finding_id ?? `${finding.rule_id}:${finding.file_path}:${finding.line ?? ""}`)
+    : null;
+  const initialNote =
+    finding && isPersisted(finding) ? (finding.resolution_note ?? "") : "";
+
   useEffect(() => {
-    if (!finding) return;
-    setNote(isPersisted(finding) ? (finding.resolution_note ?? "") : "");
+    if (!findingKey) return;
+    setNote(initialNote);
     setUpdateError(null);
+    // Only reset draft note/error when switching to a different finding, not on parent re-renders.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [findingKey]);
+
+  const isOpen = finding !== null;
+  useEffect(() => {
+    if (!isOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [finding, onClose]);
+  }, [isOpen, onClose]);
 
   if (!finding) return null;
 
