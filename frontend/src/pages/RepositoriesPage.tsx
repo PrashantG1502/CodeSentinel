@@ -1,11 +1,12 @@
 import { EmptyState } from '../components/states/EmptyState.tsx';
+import '../components/ui.css';
 
 export function RepositoriesPage() {
   return (
     <section aria-labelledby="repositories-section-heading" className="cs-stack">
-      <h2 id="repositories-section-heading" className="cs-sr-only">
-        Repositories and fixtures
-      </h2>
+      <h1 id="repositories-section-heading" className="cs-sr-only">
+        Repositories
+      </h1>
 
       <EmptyState
         title="Repositories workspace placeholder"

@@ -3,18 +3,38 @@ import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from './App.tsx';
 
-function mockHealthOk() {
-  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-    new Response(JSON.stringify({ status: 'ok', database: 'ok' }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    }),
-  );
+function mockBaselineApi() {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url.endsWith('/health')) {
+      return new Response(JSON.stringify({ status: 'ok', database: 'ok' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('/api/v1/auth/providers')) {
+      return new Response(
+        JSON.stringify({
+          auth_required: false,
+          providers: { google: false, github: false },
+          session_authenticated: false,
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/api/v1/runs')) {
+      return new Response(
+        JSON.stringify({ items: [], total: 0, limit: 10, offset: 0, has_more: false }),
+        { status: 200 },
+      );
+    }
+    return new Response(JSON.stringify({}), { status: 404 });
+  });
 }
 
-describe('AppShell and navigation', () => {
+describe('AppShell and integrated navigation', () => {
   it('renders CodeSentinel brand, primary navigation items, and navigates across routes', async () => {
-    mockHealthOk();
+    mockBaselineApi();
     render(
       <MemoryRouter initialEntries={['/']}>
         <App />
@@ -23,9 +43,7 @@ describe('AppShell and navigation', () => {
 
     expect(screen.getByText('CodeSentinel')).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeInTheDocument();
-    expect(
-      await screen.findByText('No verification runs tracked in this session'),
-    ).toBeInTheDocument();
+    expect(await screen.findByText('No verification runs found')).toBeInTheDocument();
 
     const dashboardLink = screen.getByRole('link', { name: 'Dashboard' });
     const newVerificationLink = screen.getByRole('link', { name: 'New Verification' });
@@ -48,18 +66,17 @@ describe('AppShell and navigation', () => {
     fireEvent.click(settingsLink);
     expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument();
     expect(settingsLink).toHaveAttribute('aria-current', 'page');
-    expect(screen.getByText('Settings placeholder')).toBeInTheDocument();
   });
 
   it('toggles responsive mobile drawer state and closes on Escape', async () => {
-    mockHealthOk();
+    mockBaselineApi();
     render(
       <MemoryRouter initialEntries={['/']}>
         <App />
       </MemoryRouter>,
     );
 
-    await screen.findByText('No verification runs tracked in this session');
+    await screen.findByText('No verification runs found');
 
     const toggleButton = screen.getByLabelText('Open navigation menu');
     const sidebar = screen.getByRole('complementary', { name: 'Sidebar' });

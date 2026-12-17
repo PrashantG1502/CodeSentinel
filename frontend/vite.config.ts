@@ -21,6 +21,9 @@ export default defineConfig(({ mode }) => {
         },
       },
     },
+    preview: {
+      port: 3000,
+    },
     test: {
       environment: 'jsdom',
       globals: true,

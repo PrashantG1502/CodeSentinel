@@ -44,6 +44,8 @@ export function recordRecentRunId(runId: string): string[] {
   return next;
 }
 
+export const recordRunId = recordRecentRunId;
+
 export function useRecentRuns() {
   const [runIds, setRunIds] = useState<string[]>(readStoredRunIds);
 
@@ -59,5 +61,10 @@ export function useRecentRuns() {
     });
   }, []);
 
-  return { runIds, addRunId, removeRunId };
+  const clearRunIds = useCallback(() => {
+    setRunIds([]);
+    writeStoredRunIds([]);
+  }, []);
+
+  return { runIds, addRunId, removeRunId, clearRunIds };
 }

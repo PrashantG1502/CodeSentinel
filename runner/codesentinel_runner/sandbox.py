@@ -132,7 +132,12 @@ class DockerSandboxExecutor:
         """Build hardened non-privileged docker run argv with strict limits."""
         image = getattr(self._settings, check.image_field)
         resolved_repo = repo_dir.resolve()
-        mount_spec = f"type=bind,src={resolved_repo},dst=/workspace,readonly"
+        repo_path_str = str(resolved_repo)
+        if any(ch in repo_path_str for ch in (",", "\n", "\r", "\x00")):
+            raise SandboxUnavailableError(
+                "Resolved workspace path contains characters unsafe for container bind mount."
+            )
+        mount_spec = f"type=bind,src={repo_path_str},dst=/workspace,readonly"
 
         return [
             self._settings.docker_binary,

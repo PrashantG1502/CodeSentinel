@@ -49,6 +49,63 @@
 | `GET` | `/api/findings` | Query findings (filter by run, severity, file) |
 | `PATCH` | `/api/findings/:id` | Update finding status (accept/dismiss) |
 
+### 2.5 Failure Analysis (Member 4 In-Process Service Contract)
+
+Member 1's API calls `backend.failure_analysis.analyze_failure_dict(payload)` (or `FailureAnalysisService.analyze(...)`) in-process using bounded test-failure data from the local isolated runner. `GEMINI_API_KEY` stays strictly server-side and is never exposed to the browser.
+
+**Request (`FailureAnalysisRequest`):**
+```json
+{
+  "run_id": "run_abc123",
+  "test_name": "tests/test_pricing.py::test_discount_total",
+  "failure_message": "AssertionError: assert 800 == 80.0",
+  "logs": "bounded runner stdout/stderr tail...",
+  "code_snippet": "minimal relevant snippet...",
+  "code_diff": "minimal relevant unified diff...",
+  "file_path": "src/pricing.py",
+  "language": "python",
+  "exit_code": 1
+}
+```
+- `test_name` is required (non-empty); at least one of `failure_message`, `logs`, `code_snippet`, or `code_diff` must be non-empty.
+- Inputs are scrubbed for secrets and truncated to bounded character limits (`ContextBounds`) before calling Gemini.
+
+**Response (`FailureAnalysisResponse`):**
+```json
+{
+  "status": "ok",
+  "run_id": "run_abc123",
+  "summary": "Concise explanation of the observed failure.",
+  "observed_evidence": [
+    { "fact": "AssertionError: assert 800 == 80.0", "source": "logs:L3" }
+  ],
+  "likely_cause": "Hypothesis explaining why the failure occurred.",
+  "alternative_causes": [],
+  "confidence": "medium",
+  "suggested_fix": {
+    "explanation": "What to change and why (for review only).",
+    "patch_diff": "--- a/src/pricing.py\n+++ b/src/pricing.py\n...",
+    "target_files": ["src/pricing.py"],
+    "requires_retest": true
+  },
+  "limitations": [
+    "Proposed explanation and patch are unverified until independently re-tested in the local isolated runner."
+  ],
+  "error": null,
+  "meta": {
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "truncated_fields": [],
+    "secrets_redacted": false,
+    "latency_ms": 412
+  }
+}
+```
+- `status` is `"ok"`, `"unavailable"`, or `"error"`.
+- `confidence` is `"high"`, `"medium"`, `"low"`, or `"none"` (when unavailable/error).
+- When `status` is `"unavailable"` or `"error"`, `suggested_fix` is `null` and `error` contains `{ "code": "...", "message": "...", "retryable": true|false }` with codes: `MISSING_API_KEY`, `QUOTA_EXCEEDED`, `TIMEOUT`, `PROVIDER_AUTH_ERROR`, `PROVIDER_ERROR`, `NETWORK_ERROR`, `MALFORMED_MODEL_OUTPUT`, or `INVALID_REQUEST`.
+- The model is **never** the source of truth for test pass/fail; `suggested_fix.patch_diff` is never auto-applied.
+
 ---
 
 ## 3. Request / Response Conventions (Proposed)

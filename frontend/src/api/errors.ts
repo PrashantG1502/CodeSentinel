@@ -1,3 +1,5 @@
+import { CodeSentinelApiError } from './client.ts';
+
 export type ApiErrorKind =
   | 'network_unavailable'
   | 'timeout'
@@ -40,8 +42,10 @@ export class ApiError extends Error {
   }
 }
 
-export function isApiError(error: unknown): error is ApiError {
-  return error instanceof ApiError;
+export type NormalizedApiError = ApiError | CodeSentinelApiError;
+
+export function isApiError(error: unknown): error is NormalizedApiError {
+  return error instanceof ApiError || error instanceof CodeSentinelApiError;
 }
 
 /**

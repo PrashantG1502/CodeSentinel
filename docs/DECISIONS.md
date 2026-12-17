@@ -20,6 +20,8 @@
 | D-010 | **Implementation agent: Antigravity** | 2026-12-13 | Project setup | AGENTS.md, workflow |
 | D-011 | **Phase 0: Documentation before implementation** | 2026-12-13 | Risk reduction, alignment | This repo, all docs |
 | D-012 | **Project license: MIT** | 2026-12-14 | LICENSE file created with standard MIT text; copyright line contains a `[Copyright Holder]` placeholder pending the team confirming the legal holder name. | LICENSE |
+| D-013 | **Backend language/runtime: Python (in-process backend modules)** | 2026-12-14 | Team confirmed Python backend (FastAPI / standard library) with Member 4's service exposed as an in-process module callable by Member 1's API. | `backend/failure_analysis/`, `docs/API.md` |
+| D-014 | **Member 4 scope: Gemini-powered failure analysis and patch proposals** | 2026-12-14 | Narrowly scoped backend service configured via `GEMINI_API_KEY` and `GEMINI_MODEL`. Treats all code/logs/output as untrusted data; model is never source of truth for test pass/fail; proposed diffs are never auto-applied. | `backend/failure_analysis/`, `docs/ENVIRONMENT.md`, `.env.example` |
 
 ---
 
@@ -33,7 +35,7 @@
 | P-004 | **API protocol: REST (OpenAPI) for MVP** | 2026-12-13 | GraphQL/gRPC evaluation post-MVP | Member 2 |
 | P-005 | **Runner communication: HTTP with signed JWT callbacks** | 2026-12-13 | WebSocket/gRPC for streaming results | Member 2 / 3 |
 | P-006 | **Frontend framework: TBD (must support Stitch designs)** | 2026-12-13 | React/Next.js vs Vue vs Svelte | Member 1 |
-| P-007 | **Backend language: TBD** | 2026-12-13 | TypeScript/Node vs Python vs Go | Member 2 / 3 |
+| P-007 | **Backend language: Python (Accepted via D-013 for failure-analysis module)** | 2026-12-14 | Framework details (e.g., FastAPI) for Member 1/2 API endpoints | Member 1 / 2 / 4 |
 | P-008 | **Hosting: Vercel/Netlify/Cloudflare Pages (web) + Fly.io/Render/local (API)** | 2026-12-13 | Final provider selection | Member 2 / 4 |
 
 ---
@@ -69,7 +71,7 @@
 | ID | Decision Needed | Options | Blocker | Target Date |
 |---|---|---|---|---|
 | O-001 | **Frontend framework** | Next.js (React), Nuxt (Vue), SvelteKit, Astro | Stitch export format, team familiarity | Before Day 1 |
-| O-002 | **Backend language/runtime** | Node.js/TypeScript, Python/FastAPI, Go | Team familiarity, free-tier hosting | Before Day 1 |
+| O-002 | **Backend language/runtime** | Python (confirmed via D-013 for Member 1/4 integration) | Resolved for Python; framework setup pending Member 1/2 | Resolved 2026-12-14 |
 | O-003 | **Data store for MVP** | SQLite (file), In-memory, Supabase (PostgreSQL) | Persistence needs, demo reset | Before Day 1 |
 | O-004 | **Runner isolation mechanism** | Node `child_process` + restrictions, Python `subprocess`, Docker, gVisor | Security vs. simplicity | Before Day 1 |
 | O-005 | **API hosting for demo** | Local only, Fly.io free, Render free, Vercel Functions | Network access for runner callback | Before Day 1 |
@@ -85,7 +87,7 @@
 
 | Conflict | Source | Resolution | Status |
 |---|---|---|---|
-| *None yet — repository was empty* | — | — | — |
+| Member 4 ownership & AI scope (`docs/TEAM.md` listed Findings UI/Testing; `docs/PRODUCT.md` listed AI-assisted fix suggestions as Post-MVP) | User brief (2026-12-14) vs. Phase 0 docs | Resolved via D-014: Member 4 is narrowly scoped to Gemini-powered failure analysis and optional unverified patch proposals callable by Member 1's API. | **Accepted (D-014)** |
 
 > **Process:** If a conflict is found between repo evidence and this brief, record it here and in the final Antigravity report. Ask the team to resolve.
 

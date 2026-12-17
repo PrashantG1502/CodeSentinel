@@ -35,6 +35,7 @@ from codesentinel_contracts.limits import (
     MAX_LOG_EXCERPT_LENGTH,
     MAX_REPO_URL_LENGTH,
     MAX_TIMEOUT_SECONDS,
+    MAX_TITLE_LENGTH,
     MIN_TIMEOUT_SECONDS,
 )
 
@@ -531,6 +532,21 @@ def test_state_and_temporal_invariants() -> None:
             checks_error=0,
             findings_count=0,
         )
+
+
+def test_finding_title_length_boundaries() -> None:
+    assert MAX_TITLE_LENGTH == 256
+
+    title_200 = "T" * 200
+    f200 = Finding.model_validate({**_base_finding(), "title": title_200})
+    assert len(f200.title) == 200
+
+    title_256 = "T" * MAX_TITLE_LENGTH
+    f256 = Finding.model_validate({**_base_finding(), "title": title_256})
+    assert len(f256.title) == MAX_TITLE_LENGTH
+
+    with pytest.raises(ValidationError):
+        Finding.model_validate({**_base_finding(), "title": "T" * (MAX_TITLE_LENGTH + 1)})
 
 
 def test_no_secret_or_token_fields_in_public_schemas() -> None:

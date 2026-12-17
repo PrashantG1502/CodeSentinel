@@ -1,0 +1,45 @@
+"""Member 4: Gemini-powered failure analysis and patch proposal module."""
+
+from .config import (
+    DEFAULT_GEMINI_MODEL,
+    DEFAULT_MAX_OUTPUT_TOKENS,
+    GeminiConfig,
+    normalize_model_name,
+    validate_base_url,
+)
+from .sanitizer import ContextBounds
+from .schemas import (
+    AnalysisError,
+    AnalysisMeta,
+    EvidenceItem,
+    FailureAnalysisRequest,
+    FailureAnalysisResponse,
+    RequestValidationError,
+    SuggestedFix,
+    validate_relative_patch_path,
+)
+from .service import (
+    FailureAnalysisService,
+    analyze_failure,
+    analyze_failure_dict,
+)
+
+__all__ = [
+    "AnalysisError",
+    "AnalysisMeta",
+    "ContextBounds",
+    "DEFAULT_GEMINI_MODEL",
+    "DEFAULT_MAX_OUTPUT_TOKENS",
+    "EvidenceItem",
+    "FailureAnalysisRequest",
+    "FailureAnalysisResponse",
+    "FailureAnalysisService",
+    "GeminiConfig",
+    "RequestValidationError",
+    "SuggestedFix",
+    "analyze_failure",
+    "analyze_failure_dict",
+    "normalize_model_name",
+    "validate_base_url",
+    "validate_relative_patch_path",
+]

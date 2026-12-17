@@ -7,7 +7,16 @@ import {
   type RunStatusResponse,
 } from '../api/contracts.ts';
 import { formatApiErrorMessage, isApiError } from '../api/errors.ts';
-import { cancelRun, getRunResults, getRunStatus } from '../api/runs.ts';
+import {
+  cancelRun,
+  getRunAiAnalysis,
+  getRunFindings,
+  getRunResults,
+  getRunStatus,
+  updateFindingStatus,
+} from '../api/runs.ts';
+import { FindingsPanel } from '../components/findings/FindingsPanel.tsx';
+import { AiAnalysisPanel } from '../components/runs/AiAnalysisPanel.tsx';
 import { DisconnectedState } from '../components/states/DisconnectedState.tsx';
 import { ErrorState } from '../components/states/ErrorState.tsx';
 import { LoadingState } from '../components/states/LoadingState.tsx';
@@ -25,6 +34,11 @@ import {
 } from '../domain/verification.ts';
 import { usePolling } from '../hooks/usePolling.ts';
 import { useRecentRuns } from '../hooks/useRecentRuns.ts';
+import type {
+  FindingStatus,
+  PersistedFinding,
+  RunAiAnalysisResponse,
+} from '../types/contracts.ts';
 import { formatDurationMs, formatRunTimestamp } from '../utils/formatters.ts';
 
 const UUID_RE =
@@ -33,29 +47,60 @@ const UUID_RE =
 interface RunDetailBundle {
   status: RunStatusResponse;
   results: RunResultsResponse | null;
+  persistedFindings: PersistedFinding[] | null;
+  aiAnalysis: RunAiAnalysisResponse | null;
 }
 
 export function RunDetailPage() {
-  const { runId = '' } = useParams();
+  const params = useParams();
+  const runId = params.runId ?? params.id ?? '';
   const { addRunId } = useRecentRuns();
   const isValidRunId = UUID_RE.test(runId);
 
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<unknown>(null);
+  const [triageFindingsOverride, setTriageFindingsOverride] = useState<
+    PersistedFinding[] | null
+  >(null);
 
   useEffect(() => {
     setCancelling(false);
     setCancelError(null);
+    setTriageFindingsOverride(null);
   }, [runId]);
 
   const fetchRunBundle = useCallback(
     async (signal: AbortSignal): Promise<RunDetailBundle> => {
       const status = await getRunStatus(runId, signal);
       if (!canHaveExecutionResults(status.job_status)) {
-        return { status, results: null };
+        return {
+          status,
+          results: null,
+          persistedFindings: null,
+          aiAnalysis: null,
+        };
       }
       const results = await getRunResults(runId, signal);
-      return { status, results };
+
+      const [findingsSettlement, aiSettlement] = await Promise.allSettled([
+        getRunFindings(runId, {}, signal),
+        getRunAiAnalysis(runId, signal),
+      ]);
+
+      const persistedFindings =
+        findingsSettlement.status === 'fulfilled' &&
+        Array.isArray(findingsSettlement.value?.items)
+          ? findingsSettlement.value.items
+          : null;
+
+      const aiAnalysis =
+        aiSettlement.status === 'fulfilled' &&
+        aiSettlement.value &&
+        typeof aiSettlement.value.analysis_status === 'string'
+          ? aiSettlement.value
+          : null;
+
+      return { status, results, persistedFindings, aiAnalysis };
     },
     [runId],
   );
@@ -84,8 +129,9 @@ export function RunDetailPage() {
   useEffect(() => {
     if (data?.status.run_id) {
       addRunId(data.status.run_id);
+      setTriageFindingsOverride(data.persistedFindings);
     }
-  }, [data?.status.run_id, addRunId]);
+  }, [data, addRunId]);
 
   const handleCancel = async () => {
     if (!isValidRunId || cancelling) {
@@ -102,6 +148,41 @@ export function RunDetailPage() {
       setCancelling(false);
     }
   };
+
+  const handleUpdateFindingStatus = async (
+    findingId: string,
+    nextStatus: FindingStatus,
+    resolutionNote?: string,
+  ) => {
+    const updated = await updateFindingStatus(findingId, {
+      status: nextStatus,
+      resolution_note: resolutionNote,
+    });
+    setTriageFindingsOverride((prev) => {
+      const base = prev ?? data?.persistedFindings ?? null;
+      return base
+        ? base.map((item) =>
+            item.finding_id === updated.finding_id ? updated : item,
+          )
+        : base;
+    });
+  };
+
+  const statusData = data?.status ?? null;
+  const resultsData = data?.results ?? null;
+  const persistedFindings =
+    triageFindingsOverride ?? data?.persistedFindings ?? null;
+  const aiAnalysis = data?.aiAnalysis ?? null;
+
+  const mappedFindings = useMemo(
+    () =>
+      resultsData
+        ? resultsData.findings.map((finding, index) =>
+            mapContractFindingToDomain(finding, index),
+          )
+        : [],
+    [resultsData],
+  );
 
   if (!isValidRunId) {
     return (
@@ -120,17 +201,6 @@ export function RunDetailPage() {
     );
   }
 
-  const statusData = data?.status ?? null;
-  const resultsData = data?.results ?? null;
-  const mappedFindings = useMemo(
-    () =>
-      resultsData
-        ? resultsData.findings.map((finding, index) =>
-            mapContractFindingToDomain(finding, index),
-          )
-        : [],
-    [resultsData],
-  );
   const isTerminal =
     statusData !== null && isTerminalJobStatus(statusData.job_status);
 
@@ -357,7 +427,14 @@ export function RunDetailPage() {
             )}
           </section>
 
-          <FindingsList findings={mappedFindings} />
+          {persistedFindings !== null ? (
+            <FindingsPanel
+              findings={persistedFindings}
+              onUpdateStatus={handleUpdateFindingStatus}
+            />
+          ) : (
+            <FindingsList findings={mappedFindings} />
+          )}
 
           <SafeLogViewer
             logs={
@@ -383,20 +460,24 @@ export function RunDetailPage() {
       )}
 
       {statusData && (
-        <AiExplanationPanel
-          explanation={null}
-          availability={isTerminal ? 'unavailable' : 'pending'}
-          unavailableTitle={
-            isTerminal
-              ? 'AI analysis unavailable on current backend contract'
-              : 'AI analysis pending'
-          }
-          unavailableDescription={
-            isTerminal
-              ? 'No server-side AI analysis endpoint is exposed on the current backend contract. Pending Member 4 and Member 1 integration.'
-              : 'Advisory AI analysis waits for verification completion and requires the confirmed server-side AI endpoint (Members 1 & 4).'
-          }
-        />
+        aiAnalysis ? (
+          <AiAnalysisPanel analysis={aiAnalysis} isTerminal={isTerminal} />
+        ) : (
+          <AiExplanationPanel
+            explanation={null}
+            availability={isTerminal ? 'unavailable' : 'pending'}
+            unavailableTitle={
+              isTerminal
+                ? 'AI analysis unavailable for this run'
+                : 'AI analysis pending'
+            }
+            unavailableDescription={
+              isTerminal
+                ? 'No server-side AI analysis record is available yet for this verification run.'
+                : 'Advisory AI analysis runs after verification execution completes.'
+            }
+          />
+        )
       )}
     </section>
   );

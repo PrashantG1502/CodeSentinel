@@ -33,6 +33,10 @@
 | `DATABASE_URL` | Primary database connection | ✅ | ✅ | `file:./dev.db` (SQLite) \| `postgresql://...` | Depends on selection |
 | `DATABASE_POOL_SIZE` | Connection pool size | ❌ | ❌ | `5` | |
 | `REDIS_URL` | Redis for cache/queue | ❌ | ✅ | `redis://localhost:6379` | If used |
+| **Failure Analysis (Member 4 — Gemini)** | | | | | |
+| `GEMINI_API_KEY` | Gemini API key for failure analysis | ✅ | ✅ | `your-gemini-api-key` | Server-only; never in browser |
+| `GEMINI_MODEL` | Gemini model identifier | ❌ | ❌ | `gemini-2.5-flash` | Defaults to `gemini-2.5-flash` |
+| `GEMINI_TIMEOUT_SECONDS` | Gemini request timeout (seconds) | ❌ | ❌ | `20` | Defaults to `20` |
 | **External Services (Post-MVP)** | | | | | |
 | `SENTRY_DSN` | Error tracking | ❌ | ✅ | `https://xxx@sentry.io/xxx` | |
 | `POSTHOG_KEY` | Analytics | ❌ | ✅ | `phc_xxxxxxxxxxxx` | Opt-in only |
@@ -51,6 +55,7 @@
 | **Secret — Auth** | `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_SECRET`, `SESSION_SECRET`, `JWT_SECRET` | Server-only; never in browser |
 | **Secret — Runner** | `RUNNER_DISPATCH_TOKEN`, `RUNNER_CALLBACK_SECRET` | Server + Runner only; rotate per deploy |
 | **Secret — Data** | `DATABASE_URL`, `REDIS_URL` | Server only; may contain credentials |
+| **Secret — AI Analysis** | `GEMINI_API_KEY` | Backend only (`backend/failure_analysis`); never expose to browser |
 | **Secret — External** | `SENTRY_DSN`, `POSTHOG_KEY` | Server only (DSN can be public but treat as secret) |
 
 ---

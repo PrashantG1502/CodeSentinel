@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
-import { afterEach, vi } from 'vitest';
+import { afterEach, beforeEach, vi } from 'vitest';
 
 function createMemoryStorage(): Storage {
   const store = new Map<string, string>();
@@ -26,23 +26,33 @@ function createMemoryStorage(): Storage {
   };
 }
 
-// Node 26 exposes an unconfigured localStorage stub when --localstorage-file is omitted.
-if (
-  typeof window !== 'undefined' &&
-  (typeof window.localStorage?.getItem !== 'function' ||
-    typeof window.localStorage?.setItem !== 'function' ||
-    typeof window.localStorage?.clear !== 'function')
-) {
-  const memoryStorage = createMemoryStorage();
-  Object.defineProperty(window, 'localStorage', {
-    configurable: true,
-    value: memoryStorage,
-  });
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true,
-    value: memoryStorage,
-  });
+function installLocalStorageFallbackIfMissing(): void {
+  if (
+    typeof window !== 'undefined' &&
+    (typeof window.localStorage?.getItem !== 'function' ||
+      typeof window.localStorage?.setItem !== 'function' ||
+      typeof window.localStorage?.clear !== 'function')
+  ) {
+    const memoryStorage = createMemoryStorage();
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      writable: true,
+      value: memoryStorage,
+    });
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      writable: true,
+      value: memoryStorage,
+    });
+  }
 }
+
+// Node 26 exposes an unconfigured localStorage stub when --localstorage-file is omitted.
+installLocalStorageFallbackIfMissing();
+
+beforeEach(() => {
+  installLocalStorageFallbackIfMissing();
+});
 
 afterEach(() => {
   cleanup();

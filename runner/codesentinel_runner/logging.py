@@ -7,7 +7,11 @@ import re
 from threading import Lock
 
 _BEARER_RE = re.compile(r"(Bearer\s+)[^\s,;\"']+", re.IGNORECASE)
+_BASIC_RE = re.compile(r"(Basic\s+)[A-Za-z0-9+/=]+", re.IGNORECASE)
 _URL_CREDS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^:\s/@]+:)[^@\s/]+(@)")
+_KNOWN_TOKEN_RE = re.compile(
+    r"\b(?:gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,})\b"
+)
 _SECRET_LOCK = Lock()
 _REGISTERED_SECRETS: set[str] = set()
 
@@ -29,7 +33,9 @@ def clear_redacted_secrets() -> None:
 def sanitize_log_text(text: str) -> str:
     """Scrub bearer tokens, URL credentials, and registered secrets from text."""
     redacted = _BEARER_RE.sub(r"\1[REDACTED]", text)
+    redacted = _BASIC_RE.sub(r"\1[REDACTED]", redacted)
     redacted = _URL_CREDS_RE.sub(r"\1[REDACTED]\2", redacted)
+    redacted = _KNOWN_TOKEN_RE.sub("[REDACTED]", redacted)
     with _SECRET_LOCK:
         secrets_snapshot = tuple(_REGISTERED_SECRETS)
     for secret in secrets_snapshot:
