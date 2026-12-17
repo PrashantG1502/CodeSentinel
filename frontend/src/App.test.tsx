@@ -7,10 +7,10 @@ function mockBaselineApi() {
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
     const url = typeof input === 'string' ? input : input.toString();
     if (url.endsWith('/health')) {
-      return new Response(
-        JSON.stringify({ status: 'ok', database: 'ok' }),
-        { status: 200 },
-      );
+      return new Response(JSON.stringify({ status: 'ok', database: 'ok' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
     }
     if (url.includes('/api/v1/auth/providers')) {
       return new Response(
@@ -24,7 +24,7 @@ function mockBaselineApi() {
     }
     if (url.includes('/api/v1/runs')) {
       return new Response(
-        JSON.stringify({ items: [], total: 0, limit: 20, offset: 0, has_more: false }),
+        JSON.stringify({ items: [], total: 0, limit: 10, offset: 0, has_more: false }),
         { status: 200 },
       );
     }
@@ -33,7 +33,7 @@ function mockBaselineApi() {
 }
 
 describe('AppShell and integrated navigation', () => {
-  it('renders CodeSentinel brand, primary navigation items, and navigates across routes including Repositories', async () => {
+  it('renders CodeSentinel brand, primary navigation items, and navigates across routes', async () => {
     mockBaselineApi();
     render(
       <MemoryRouter initialEntries={['/']}>
@@ -42,20 +42,28 @@ describe('AppShell and integrated navigation', () => {
     );
 
     expect(screen.getByText('CodeSentinel')).toBeInTheDocument();
-    expect(
-      await screen.findByRole('heading', { level: 1, name: 'Verification Dashboard' }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeInTheDocument();
+    expect(await screen.findByText('No recent verification runs')).toBeInTheDocument();
 
     const dashboardLink = screen.getByRole('link', { name: 'Dashboard' });
+    const newVerificationLink = screen.getByRole('link', { name: 'New Verification' });
     const repositoriesLink = screen.getByRole('link', { name: 'Repositories' });
     const settingsLink = screen.getByRole('link', { name: 'Settings' });
 
     expect(dashboardLink).toHaveAttribute('aria-current', 'page');
 
+    fireEvent.click(newVerificationLink);
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'New Verification Run' }),
+    ).toBeInTheDocument();
+    expect(newVerificationLink).toHaveAttribute('aria-current', 'page');
+
     fireEvent.click(repositoriesLink);
     expect(screen.getByRole('heading', { level: 1, name: 'Repositories' })).toBeInTheDocument();
     expect(repositoriesLink).toHaveAttribute('aria-current', 'page');
-    expect(await screen.findByText('GitHub Authorization Required')).toBeInTheDocument();
+    expect(
+      await screen.findByText('Sign in to browse authorized GitHub repositories'),
+    ).toBeInTheDocument();
 
     fireEvent.click(settingsLink);
     expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument();
@@ -70,20 +78,55 @@ describe('AppShell and integrated navigation', () => {
       </MemoryRouter>,
     );
 
-    await screen.findByRole('heading', { level: 1, name: 'Verification Dashboard' });
+    await screen.findByText('No recent verification runs');
 
-    const toggleButton = screen.getByLabelText('Toggle navigation');
-    const sidebar = screen.getByRole('complementary', { name: 'Primary navigation' });
+    const toggleButton = screen.getByLabelText('Open navigation menu');
+    const sidebar = screen.getByRole('complementary', { name: 'Sidebar' });
 
     expect(toggleButton).toHaveAttribute('aria-expanded', 'false');
-    expect(sidebar.className).not.toContain('open');
+    expect(sidebar.className).not.toContain('cs-sidebar--open');
 
     fireEvent.click(toggleButton);
     expect(toggleButton).toHaveAttribute('aria-expanded', 'true');
-    expect(sidebar.className).toContain('open');
+    expect(sidebar.className).toContain('cs-sidebar--open');
+    const closeDrawerBtn = screen.getByLabelText('Close navigation menu');
+    expect(closeDrawerBtn).toHaveFocus();
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(toggleButton).toHaveAttribute('aria-expanded', 'false');
-    expect(sidebar.className).not.toContain('open');
+    expect(sidebar.className).not.toContain('cs-sidebar--open');
+    expect(toggleButton).toHaveFocus();
+  });
+
+  it('provides a working skip-to-main-content link and restores drawer focus on Close button click', async () => {
+    mockBaselineApi();
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText('No recent verification runs');
+
+    const skipLink = screen.getByRole('link', { name: 'Skip to main content' });
+    const main = screen.getByRole('main', { name: 'Main content' });
+    expect(skipLink).toHaveAttribute('href', '#main-content');
+    expect(main).toHaveAttribute('id', 'main-content');
+
+    fireEvent.click(skipLink);
+    expect(main).toHaveFocus();
+
+    const toggleButton = screen.getByLabelText('Open navigation menu');
+    fireEvent.click(toggleButton);
+    const closeBtn = screen.getByLabelText('Close navigation menu');
+    expect(closeBtn).toHaveFocus();
+
+    // Shift+Tab from first item inside open drawer wraps to last navigation link
+    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
+    expect(screen.getByRole('link', { name: 'Settings' })).toHaveFocus();
+
+    fireEvent.click(closeBtn);
+    expect(toggleButton).toHaveAttribute('aria-expanded', 'false');
+    expect(toggleButton).toHaveFocus();
   });
 });

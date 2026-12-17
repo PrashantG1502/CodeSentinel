@@ -26,6 +26,17 @@ export interface UsePollingResult<TData> {
 const DEFAULT_INTERVAL_MS = 2500;
 const MIN_INTERVAL_MS = 500;
 
+interface ScopedData<TData> {
+  scopeKey: string;
+  value: TData;
+}
+
+interface ScopedError {
+  scopeKey: string;
+  error: unknown;
+  message: string;
+}
+
 export function usePolling<TData>({
   pollKey,
   fetcher,
@@ -36,12 +47,14 @@ export function usePolling<TData>({
 }: UsePollingOptions<TData>): UsePollingResult<TData> {
   const safeIntervalMs = Math.max(MIN_INTERVAL_MS, intervalMs);
 
-  const [data, setData] = useState<TData | null>(null);
+  const [dataState, setDataState] = useState<ScopedData<TData> | null>(null);
   const [viewState, setViewState] = useState<PollingViewState>('idle');
-  const [error, setError] = useState<unknown>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<ScopedError | null>(null);
   const [isPolling, setIsPolling] = useState<boolean>(false);
-  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
+  const [lastUpdatedState, setLastUpdatedState] = useState<{
+    scopeKey: string;
+    timestamp: string;
+  } | null>(null);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
 
   const fetcherRef = useRef(fetcher);
@@ -50,21 +63,30 @@ export function usePolling<TData>({
   const shouldStopRef = useRef(shouldStop);
   shouldStopRef.current = shouldStop;
 
+  const activeScopeKey = enabled && pollKey ? pollKey : null;
+  const scopedData =
+    activeScopeKey && dataState?.scopeKey === activeScopeKey ? dataState.value : null;
+  const scopedError =
+    activeScopeKey && errorState?.scopeKey === activeScopeKey ? errorState : null;
+  const scopedUpdatedAt =
+    activeScopeKey && lastUpdatedState?.scopeKey === activeScopeKey
+      ? lastUpdatedState.timestamp
+      : null;
+
   const dataRef = useRef<TData | null>(null);
-  dataRef.current = data;
+  dataRef.current = scopedData;
 
   const refresh = useCallback(() => {
     setReloadNonce((n) => n + 1);
   }, []);
 
   useEffect(() => {
-    setData(null);
-    dataRef.current = null;
-    setError(null);
-    setErrorMessage(null);
-    setLastUpdatedAt(null);
+    setErrorState(null);
 
-    if (!enabled || !pollKey) {
+    if (!activeScopeKey) {
+      setDataState(null);
+      dataRef.current = null;
+      setLastUpdatedState(null);
       setViewState('idle');
       setIsPolling(false);
       return;
@@ -89,6 +111,11 @@ export function usePolling<TData>({
         return;
       }
 
+      if (timerId !== undefined) {
+        clearTimeout(timerId);
+        timerId = undefined;
+      }
+
       activeController?.abort();
       const controller = new AbortController();
       activeController = controller;
@@ -102,10 +129,12 @@ export function usePolling<TData>({
         }
 
         dataRef.current = nextData;
-        setData(nextData);
-        setError(null);
-        setErrorMessage(null);
-        setLastUpdatedAt(new Date().toISOString());
+        setDataState({ scopeKey: activeScopeKey, value: nextData });
+        setErrorState(null);
+        setLastUpdatedState({
+          scopeKey: activeScopeKey,
+          timestamp: new Date().toISOString(),
+        });
         setViewState('ready');
 
         if (shouldStopRef.current(nextData)) {
@@ -115,12 +144,26 @@ export function usePolling<TData>({
 
         scheduleNext();
       } catch (err) {
-        if (cancelled || (isApiError(err) && err.kind === 'aborted')) {
+        if (
+          cancelled ||
+          controller.signal.aborted ||
+          (isApiError(err) && err.kind === 'aborted') ||
+          (err instanceof DOMException && err.name === 'AbortError')
+        ) {
           return;
         }
 
-        setError(err);
-        setErrorMessage(formatApiErrorMessage(err));
+        if (isApiError(err) && err.statusCode === 404) {
+          dataRef.current = null;
+          setDataState(null);
+          setLastUpdatedState(null);
+        }
+
+        setErrorState({
+          scopeKey: activeScopeKey,
+          error: err,
+          message: formatApiErrorMessage(err),
+        });
         setViewState('error');
 
         if (stopOnError) {
@@ -142,15 +185,21 @@ export function usePolling<TData>({
       activeController?.abort();
       setIsPolling(false);
     };
-  }, [pollKey, enabled, safeIntervalMs, stopOnError, reloadNonce]);
+  }, [activeScopeKey, safeIntervalMs, stopOnError, reloadNonce]);
+
+  const effectiveViewState: PollingViewState = !activeScopeKey
+    ? 'idle'
+    : scopedData || scopedError
+      ? viewState
+      : 'loading';
 
   return {
-    data,
-    viewState,
-    error,
-    errorMessage,
+    data: scopedData,
+    viewState: effectiveViewState,
+    error: scopedError?.error ?? null,
+    errorMessage: scopedError?.message ?? null,
     isPolling,
-    lastUpdatedAt,
+    lastUpdatedAt: scopedUpdatedAt,
     refresh,
   };
 }

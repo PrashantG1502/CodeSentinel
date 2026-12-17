@@ -72,6 +72,18 @@ describe('requestJson', () => {
     });
   });
 
+  it('avoids double-prefixing /health and /api/* when baseUrl is /api', async () => {
+    const mockFetch = vi.fn().mockImplementation(async () =>
+      new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    );
+
+    await requestJson('/health', { baseUrl: '/api', fetchImpl: mockFetch });
+    await requestJson('/api/v1/runs', { baseUrl: '/api', fetchImpl: mockFetch });
+
+    expect(mockFetch).toHaveBeenNthCalledWith(1, '/health', expect.any(Object));
+    expect(mockFetch).toHaveBeenNthCalledWith(2, '/api/v1/runs', expect.any(Object));
+  });
+
   it('classifies network failures honestly as network_unavailable', async () => {
     const mockFetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
 
