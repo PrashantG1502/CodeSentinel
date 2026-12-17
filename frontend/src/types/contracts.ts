@@ -223,3 +223,89 @@ export interface AuthProvidersStatusResponse {
   };
   session_authenticated: boolean;
 }
+
+export interface GitHubAuthorizeResponse {
+  authorize_url: string;
+}
+
+export interface GitHubConnectionStatusResponse {
+  oauth_configured: boolean;
+  connected: boolean;
+  github_login: string | null;
+  github_user_id: string | null;
+  scopes: string[];
+  updated_at: string | null;
+}
+
+export interface GitHubRepoPermissions {
+  pull: boolean;
+  push: boolean;
+  admin: boolean;
+  maintain?: boolean;
+  triage?: boolean;
+}
+
+export interface GitHubRepositorySummary {
+  id: number;
+  owner: string;
+  name: string;
+  full_name: string;
+  private: boolean;
+  default_branch: string;
+  html_url: string;
+  clone_url: string;
+  description: string | null;
+  updated_at: string | null;
+  permissions: GitHubRepoPermissions;
+}
+
+export interface GitHubRepositoryListResponse {
+  items: GitHubRepositorySummary[];
+  page: number;
+  per_page: number;
+  has_more: boolean;
+}
+
+export interface GitHubBranchSummary {
+  name: string;
+  commit_sha: string;
+  protected: boolean;
+}
+
+export interface GitHubBranchListResponse {
+  repository: string;
+  default_branch: string;
+  items: GitHubBranchSummary[];
+}
+
+export interface GitHubSourceEntry {
+  name: string;
+  path: string;
+  type: "file" | "dir" | "symlink" | "submodule";
+  size: number;
+  sha: string;
+}
+
+export interface GitHubSourceRetrievalResponse {
+  repository: string;
+  ref: string;
+  path: string;
+  kind: "tree" | "file";
+  sha: string | null;
+  size: number | null;
+  encoding: string | null;
+  content: string | null;
+  truncated: boolean;
+  entries: GitHubSourceEntry[];
+}
+
+export interface GitHubRunCreateRequest {
+  owner: string;
+  repo: string;
+  commit_sha?: string;
+  branch?: string;
+  checks_requested?: string[];
+  timeout_seconds?: number;
+  workspace_id?: string;
+  idempotency_key?: string;
+}

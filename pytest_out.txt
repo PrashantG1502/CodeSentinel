@@ -1,0 +1,7 @@
+============================= test session starts =============================
+platform win32 -- Python 3.14.7, pytest-9.2.0, pluggy-1.7.0 -- C:\Users\DELL\AppData\Local\Python\pythoncore-3.14-64\python.exe
+cachedir: .pytest_cache
+rootdir: D:\Projects\CodeSentinel2.0
+collecting ... collected 0 items
+
+============================ no tests ran in 0.24s ============================

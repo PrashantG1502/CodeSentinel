@@ -1,0 +1,19 @@
+ create mode 100644 backend/alembic/versions/20261216_0005_github_connections.py
+ create mode 100644 backend/app/api/v1/github.py
+ create mode 100644 backend/app/services/github_service.py
+ create mode 100644 backend/start_server.bat
+ create mode 100644 backend/tests/test_github_integration.py
+ create mode 100644 brain/069b3d26-e0d7-4540-8b2c-fabc15b9bda5/final_audit_report.md
+ create mode 100644 brain/069b3d26-e0d7-4540-8b2c-fabc15b9bda5/member1_audit.md
+ create mode 100644 brain/069b3d26-e0d7-4540-8b2c-fabc15b9bda5/member1_audit_items.md
+ create mode 100644 brain/069b3d26-e0d7-4540-8b2c-fabc15b9bda5/member1_audit_main.md
+ create mode 100644 brain/069b3d26-e0d7-4540-8b2c-fabc15b9bda5/member1_completion_plan.md
+ create mode 100644 frontend/src/__tests__/githubIntegration.test.tsx
+ create mode 100644 frontend/src/api/github.ts
+ create mode 100644 project_readiness_audit.md
+ create mode 100644 pytest_collection_errors.txt
+ create mode 100644 pytest_collection_errors2.txt
+ create mode 100644 pytest_full_result.txt
+ create mode 100644 runner/tests/test_github_source_auth.py
+ create mode 100644 tatus --short
+ create mode 100644 tests/__init__.py

@@ -1,0 +1,48 @@
+ M .env.example
+ M backend/app/core/logging.py
+ M frontend/src/App.test.tsx
+ M frontend/src/pages/RepositoriesPage.tsx
+ M frontend/src/pages/SignInNoticePage.tsx
+ M frontend/src/types/contracts.ts
+ M runner/tests/test_sandbox_and_worker.py
+?? backend/start_server.bat
+?? backend/test_audit.py
+?? brain/
+?? check_env.py
+?? check_env_local.py
+?? check_temp.py
+?? frontend/src/__tests__/githubIntegration.test.tsx
+?? frontend/src/api/github.ts
+?? get_staged.py
+?? git_code.txt
+?? git_err.txt
+?? git_log.py
+?? git_out.txt
+?? git_show_7f44697.txt
+?? git_status.txt
+?? git_status2.py
+?? git_status3.py
+?? git_status_check.txt
+?? git_status_final.py
+?? gitstatus.txt
+?? member1_commit_summary.md
+?? project_readiness_audit.md
+?? pytest_collection_errors.txt
+?? pytest_collection_errors2.txt
+?? pytest_err.txt
+?? pytest_full_result.txt
+?? pytest_out.txt
+?? pytest_run_err.txt
+?? pytest_run_out.txt
+?? read_env.py
+?? run_pytest.py
+?? run_pytest2.py
+?? staged_files.txt
+?? staged_summary.txt
+?? status_f.txt
+?? "tatus --short"
+?? test_runner_utils.py
+?? tests/__init__.py
+?? unstage_backend.py
+?? unstage_files.py
+?? verify_staging.py

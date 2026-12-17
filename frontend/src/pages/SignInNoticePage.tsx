@@ -131,6 +131,9 @@ export function SignInNoticePage() {
               <Link to="/" className="btn btn-primary">
                 Return to Dashboard
               </Link>
+              <Link to="/repositories" className="btn">
+                GitHub Repositories
+              </Link>
             </div>
           </div>
         ) : (

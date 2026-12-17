@@ -1,0 +1,18 @@
+============================= test session starts =============================
+platform win32 -- Python 3.14.7, pytest-9.2.0, pluggy-1.7.0 -- C:\Users\DELL\AppData\Local\Python\pythoncore-3.14-64\python.exe
+cachedir: .pytest_cache
+rootdir: d:\Projects\CodeSentinel2.0\demo-fixtures\basic_pytest
+configfile: pytest.ini
+collecting ... collected 1 item
+
+test_demo.py::test_sample FAILED                                         [100%]
+
+================================== FAILURES ===================================
+_________________________________ test_sample _________________________________
+test_demo.py:6: in test_sample
+    x = 1 / 0  # deliberately fails → ZeroDivisionError
+        ^^^^^
+E   ZeroDivisionError: division by zero
+=========================== short test summary info ===========================
+FAILED test_demo.py::test_sample - ZeroDivisionError: division by zero
+============================== 1 failed in 0.96s ==============================

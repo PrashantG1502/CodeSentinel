@@ -1,0 +1,32 @@
+8be37c5 Prashant Ghoti feat: add GitHub integration and runner authentication
+7f44697 Prashant Ghoti Fix PostgreSQL integration tests and test isolation
+af1b4f2 Prashant Ghoti Fix backend test conftest imports
+15ea585 Prashant Ghoti Merge remote-tracking branch 'origin/main'
+6684b8e Prashant Ghoti Merge integration/full-project into main
+58fa4e9 Prashant Ghoti Merge pull request #10 from PrashantG1502/nikhil
+6e600dd Prashant Ghoti Merge pull request #9 from PrashantG1502/prakhar
+a42f579 Prashant Ghoti Merge pull request #8 from PrashantG1502/prashant
+79173f8 Prashant Ghoti All changes done
+c90a361 saumyarajpanwar49 fix(security): harden finding title length, run IDOR, and workspace ownership
+29fb70b Prashant Ghoti updated
+f8b82ce Prashant Ghoti mam
+cc9f3ff saumyarajpanwar49 chore: add root test requirements and setup docs for PR #2 tests
+fc80737 Prakhar Joshi feat(member-4): add Gemini failure analysis
+3f96458 saumyarajpanwar49 feat(frontend): reconcile Nikhil foundation with Phase 15 backend integration
+fabec92 saumyarajpanwar49 Merge backend and runner hardening (saumyaraj/1283ce5) into integration/full-project
+317c7a8 Prashant Ghoti Merge pull request #6 from PrashantG1502/main
+d43215e saumyarajpanwar49 Merge AI analyzer contribution (prakhar/0cddcaa) into integration/full-project
+0cddcaa saumyarajpanwar49 feat: add grounded AI analysis provider and security layer
+49418e7 Prashant Ghoti Merge pull request #5 from PrashantG1502/main
+7b9f202 Prashant Ghoti Merge pull request #4 from PrashantG1502/main
+2ad15ca Prashant Ghoti Merge pull request #3 from PrashantG1502/nikhil
+4c88629 Prashant Ghoti Merge pull request #2 from PrashantG1502/prashant
+7bc9852 Prashant Ghoti feat(runner): implement verification runner and tests
+9fdae55 Nikhil feat(frontend): complete milestone 3 app shell and UI components
+1283ce5 saumyarajpanwar49 feat: add authentication, findings, AI integration and backend hardening
+334ff39 Nikhil Merge branch 'nikhil' of https://github.com/PrashantG1502/CodeSentinel into nikhil
+c803efa Nikhil chore: save CodeSentinel project foundation
+085a857 saumyarajpanwar49 Merge pull request #1 from PrashantG1502/saumyaraj
+80b6c3b saumyarajpanwar49 feat: add secure isolated execution runner
+5d6bae6 saumyarajpanwar49 feat: implement shared contracts and FastAPI backend
+af8c53e Prashant Ghoti chore: add CodeSentinel project documentation

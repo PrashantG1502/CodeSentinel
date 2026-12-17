@@ -55,7 +55,7 @@ describe('AppShell and integrated navigation', () => {
     fireEvent.click(repositoriesLink);
     expect(screen.getByRole('heading', { level: 1, name: 'Repositories' })).toBeInTheDocument();
     expect(repositoriesLink).toHaveAttribute('aria-current', 'page');
-    expect(screen.getByText('Repositories workspace placeholder')).toBeInTheDocument();
+    expect(await screen.findByText('GitHub Authorization Required')).toBeInTheDocument();
 
     fireEvent.click(settingsLink);
     expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument();
