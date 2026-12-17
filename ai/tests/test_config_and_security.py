@@ -106,8 +106,12 @@ def test_invalid_base_urls_and_gemini_models_rejected() -> None:
         with pytest.raises(ValidationError):
             AiSettings(AI_PROVIDER="gemini", AI_MODEL=bad_model)
 
-    gemini_defaults = AiSettings(AI_PROVIDER="gemini", AI_API_KEY="AIzaTestKey123456789")
-    assert gemini_defaults.model == "gemini-2.0-flash"
+    gemini_defaults = AiSettings(
+        AI_PROVIDER="gemini",
+        AI_API_KEY="AIzaTestKey123456789",
+        _env_file=None,
+    )
+    assert gemini_defaults.model == "gemini-3.1-flash-lite"
     assert gemini_defaults.base_url == "https://generativelanguage.googleapis.com/v1beta"
 
 
@@ -164,3 +168,70 @@ def test_summary_and_finding_fields_scrub_secrets_crlf_and_bound_length() -> Non
         assert "custom-api-secret-value-42" not in (f.suggestion or "")
     finally:
         clear_ai_secrets()
+
+
+def test_ai_settings_env_precedence_gemini_fallback_and_overrides(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify env-file precedence, GEMINI_API_KEY fallback, model override, and noop preservation."""
+    from codesentinel_ai.config import DEFAULT_AI_ENV_FILES
+
+    assert [p.name for p in DEFAULT_AI_ENV_FILES] == [".env", ".env.local", ".env"]
+    assert DEFAULT_AI_ENV_FILES[2].parent.name == "backend"
+
+    root_env = tmp_path / ".env"
+    root_local = tmp_path / ".env.local"
+    backend_env = tmp_path / "backend.env"
+    root_env.write_text("AI_PROVIDER=noop\n", encoding="utf-8")
+    root_local.write_text("GEMINI_API_KEY=AIzaFromEnvLocal9999\n", encoding="utf-8")
+    backend_env.write_text("AI_PROVIDER=gemini\n", encoding="utf-8")
+
+    monkeypatch.delenv("AI_PROVIDER", raising=False)
+    monkeypatch.delenv("AI_API_KEY", raising=False)
+    monkeypatch.delenv("AI_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    # backend/.env selects gemini + .env.local supplies GEMINI_API_KEY fallback + default model
+    loaded = AiSettings(_env_file=(root_env, root_local, backend_env))
+    assert loaded.provider == "gemini"
+    assert loaded.model == "gemini-3.1-flash-lite"
+    assert loaded.api_key.get_secret_value() == "AIzaFromEnvLocal9999"
+
+    # Explicit AI_API_KEY and AI_MODEL override fallback and default
+    overridden = AiSettings(
+        _env_file=(root_env, root_local, backend_env),
+        AI_API_KEY="AIzaExplicitOverride111",
+        AI_MODEL="gemini-3-flash-preview",
+    )
+    assert overridden.api_key.get_secret_value() == "AIzaExplicitOverride111"
+    assert overridden.model == "gemini-3-flash-preview"
+
+    # OpenAI and noop must NOT inherit GEMINI_API_KEY
+    openai_cfg = AiSettings(_env_file=(root_env, root_local), AI_PROVIDER="openai")
+    assert openai_cfg.api_key.get_secret_value() == ""
+    noop_cfg = AiSettings(_env_file=(root_env, root_local, backend_env), AI_PROVIDER="noop")
+    assert noop_cfg.provider == "noop"
+
+    # Process environment variables override .env files
+    monkeypatch.setenv("AI_PROVIDER", "noop")
+    monkeypatch.setenv("AI_MODEL", "gpt-4o-mini")
+    env_override = AiSettings(_env_file=(root_env, root_local, backend_env))
+    assert env_override.provider == "noop"
+    assert env_override.model == "gpt-4o-mini"
+    monkeypatch.delenv("AI_PROVIDER", raising=False)
+    monkeypatch.delenv("AI_MODEL", raising=False)
+
+    # Missing Gemini credentials degrade gracefully
+    results = RunResultsResponse(
+        run_id=uuid4(),
+        commit_sha=SHA,
+        job_status=JobStatus.COMPLETED,
+        test_outcome=TestOutcome.FAILED,
+        checks=[TestCheck(name="pytest", outcome=TestOutcome.FAILED, message="1 failed")],
+        logs_excerpt="FAILED tests/test_math.py::test_divide",
+    )
+    degraded = ResultsAnalyzer(
+        AiSettings(AI_PROVIDER="gemini", AI_API_KEY="", GEMINI_API_KEY="", _env_file=None)
+    ).analyze(results)
+    assert degraded.analysis_status == "degraded"
+    assert "AI_API_KEY" in (degraded.diagnostic_note or "")
