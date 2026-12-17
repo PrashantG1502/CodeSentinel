@@ -5,17 +5,56 @@ import { App } from '../App.tsx';
 import { recordRecentRunId } from '../hooks/useRecentRuns.ts';
 
 const RUN_1 = '550e8400-e29b-41d4-a716-446655440001';
+const RUN_2 = '550e8400-e29b-41d4-a716-446655440002';
+const RUN_3 = '550e8400-e29b-41d4-a716-446655440003';
 const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+const SHA_2 = 'deadbeefcafebabe111122223333444455556666';
+const SHA_3 = 'fedcba9876543210000099998888777766665555';
+
+function makeRunStatus(
+  runId: string,
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    run_id: runId,
+    repo_url: 'https://github.com/example-org/repo',
+    commit_sha: SHA,
+    branch: 'main',
+    job_status: 'completed',
+    test_outcome: 'failed',
+    runner_id: 'local-runner-01',
+    error_code: null,
+    error_message: null,
+    created_at: '2026-12-16T09:00:00Z',
+    claimed_at: '2026-12-16T09:00:01Z',
+    started_at: '2026-12-16T09:00:02Z',
+    last_heartbeat_at: '2026-12-16T09:00:03Z',
+    completed_at: '2026-12-16T09:00:04Z',
+    updated_at: '2026-12-16T09:00:04Z',
+    ...overrides,
+  };
+}
 
 describe('DashboardPage (/)', () => {
   it('shows loading state then empty state when backend is healthy and no runs are tracked', async () => {
-    let resolveHealth!: (resp: Response) => void;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(
-      () =>
-        new Promise<Response>((resolve) => {
-          resolveHealth = resolve;
-        }),
-    );
+    const healthResolvers: Array<(resp: Response) => void> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = String(input);
+      if (url.includes('/api/v1/runs')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ items: [], total: 0, limit: 10, offset: 0, has_more: false }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.endsWith('/health')) {
+        return new Promise<Response>((resolve) => {
+          healthResolvers.push(resolve);
+        });
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 404 }));
+    });
 
     render(
       <MemoryRouter initialEntries={['/']}>
@@ -25,27 +64,40 @@ describe('DashboardPage (/)', () => {
 
     expect(screen.getByText('Loading dashboard')).toBeInTheDocument();
 
-    resolveHealth(
-      new Response(JSON.stringify({ status: 'ok', database: 'ok' }), {
-        status: 200,
-      }),
-    );
+    for (const resolve of healthResolvers) {
+      resolve(
+        new Response(JSON.stringify({ status: 'ok', database: 'ok' }), {
+          status: 200,
+        }),
+      );
+    }
 
     expect(
-      await screen.findByText('No verification runs tracked in this session'),
+      await screen.findByText('No recent verification runs'),
     ).toBeInTheDocument();
     expect(screen.getByText('API: ok · DB: ok')).toBeInTheDocument();
   });
 
   it('shows disconnected state when backend is unreachable and recovers on retry', async () => {
-    const fetchMock = vi
-      .spyOn(globalThis, 'fetch')
-      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ status: 'ok', database: 'ok' }), {
+    let shouldFailHealth = true;
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/health')) {
+        if (shouldFailHealth) {
+          throw new TypeError('Failed to fetch');
+        }
+        return new Response(JSON.stringify({ status: 'ok', database: 'ok' }), {
           status: 200,
-        }),
-      );
+        });
+      }
+      if (url.includes('/api/v1/runs')) {
+        return new Response(
+          JSON.stringify({ items: [], total: 0, limit: 10, offset: 0, has_more: false }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
 
     render(
       <MemoryRouter initialEntries={['/']}>
@@ -57,12 +109,13 @@ describe('DashboardPage (/)', () => {
       await screen.findByText('Backend API or database unavailable'),
     ).toBeInTheDocument();
 
+    shouldFailHealth = false;
     fireEvent.click(screen.getByRole('button', { name: 'Recheck connection' }));
 
     expect(
-      await screen.findByText('No verification runs tracked in this session'),
+      await screen.findByText('No recent verification runs'),
     ).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/api/v1/runs'))).toBe(true);
   });
 
   it('hydrates tracked runs from GET /api/v1/runs/{run_id} keeping job status and test outcome separate', async () => {
@@ -73,6 +126,11 @@ describe('DashboardPage (/)', () => {
       if (url.endsWith('/health')) {
         return new Response(JSON.stringify({ status: 'ok', database: 'ok' }), {
           status: 200,
+        });
+      }
+      if (url.includes('/api/v1/runs?')) {
+        return new Response(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'Not listed' } }), {
+          status: 404,
         });
       }
       if (url.endsWith(`/api/v1/runs/${RUN_1}`)) {
@@ -115,5 +173,357 @@ describe('DashboardPage (/)', () => {
       'href',
       `/run/${RUN_1}`,
     );
+  });
+
+  it('preserves hydrated runs and warns clearly when another tracked run returns 404', async () => {
+    recordRecentRunId(RUN_2);
+    recordRecentRunId(RUN_1);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/health')) {
+        return new Response(JSON.stringify({ status: 'ok', database: 'ok' }), {
+          status: 200,
+        });
+      }
+      if (url.includes('/api/v1/runs?')) {
+        return new Response(JSON.stringify({}), { status: 404 });
+      }
+      if (url.endsWith('/api/v1/auth/providers')) {
+        return new Response(JSON.stringify({}), { status: 404 });
+      }
+      if (url.endsWith(`/api/v1/runs/${RUN_1}`)) {
+        return new Response(
+          JSON.stringify(
+            makeRunStatus(RUN_1, {
+              repo_url: 'https://github.com/example-org/healthy-repo',
+              job_status: 'completed',
+              test_outcome: 'passed',
+            }),
+          ),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith(`/api/v1/runs/${RUN_2}`)) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 'NOT_FOUND',
+              message: `Verification run ${RUN_2} was not found.`,
+              details: [],
+              request_id: 'req_missing_2',
+            },
+          }),
+          { status: 404 },
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByText('https://github.com/example-org/healthy-repo'),
+    ).toBeInTheDocument();
+    const warning = screen.getByRole('alert', {
+      name: 'Partial run hydration warning',
+    });
+    expect(warning).toHaveTextContent('1 of 2 tracked runs could not be loaded');
+    expect(warning).toHaveTextContent('Not found (HTTP 404)');
+    expect(warning).toHaveTextContent(`550e8400...`);
+  });
+
+  it('surfaces partial 500 failure, disables Retry while in flight, and recovers run on retry', async () => {
+    recordRecentRunId(RUN_2);
+    recordRecentRunId(RUN_1);
+
+    let run2Calls = 0;
+    let resolveRetryRun2!: (resp: Response) => void;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/health')) {
+        return new Response(JSON.stringify({ status: 'ok', database: 'ok' }), {
+          status: 200,
+        });
+      }
+      if (url.includes('/api/v1/runs?')) {
+        return new Response(JSON.stringify({}), { status: 404 });
+      }
+      if (url.endsWith('/api/v1/auth/providers')) {
+        return new Response(JSON.stringify({}), { status: 404 });
+      }
+      if (url.endsWith(`/api/v1/runs/${RUN_1}`)) {
+        return new Response(
+          JSON.stringify(
+            makeRunStatus(RUN_1, {
+              repo_url: 'https://github.com/example-org/alpha-repo',
+              job_status: 'completed',
+              test_outcome: 'passed',
+            }),
+          ),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith(`/api/v1/runs/${RUN_2}`)) {
+        run2Calls += 1;
+        if (run2Calls === 1) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 'INTERNAL_ERROR',
+                message: 'Temporary storage timeout.',
+                details: [],
+                request_id: 'req_500_2',
+              },
+            }),
+            { status: 500 },
+          );
+        }
+        return new Promise<Response>((resolve) => {
+          resolveRetryRun2 = resolve;
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByText('https://github.com/example-org/alpha-repo'),
+    ).toBeInTheDocument();
+    const warning = screen.getByRole('alert', {
+      name: 'Partial run hydration warning',
+    });
+    expect(warning).toHaveTextContent('Temporary server error');
+    expect(warning).toHaveTextContent('Temporary storage timeout.');
+
+    const retryBtn = screen.getByRole('button', { name: 'Retry failed runs' });
+    fireEvent.click(retryBtn);
+
+    const pendingBtn = await screen.findByRole('button', {
+      name: 'Retrying failed runs...',
+    });
+    expect(pendingBtn).toBeDisabled();
+
+    resolveRetryRun2(
+      new Response(
+        JSON.stringify(
+          makeRunStatus(RUN_2, {
+            repo_url: 'https://github.com/example-org/recovered-beta',
+            commit_sha: SHA_2,
+            job_status: 'completed',
+            test_outcome: 'failed',
+          }),
+        ),
+        { status: 200 },
+      ),
+    );
+
+    expect(
+      await screen.findByText('https://github.com/example-org/recovered-beta'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('alert', { name: 'Partial run hydration warning' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('displays consolidated error without duplicate banners or empty state when all tracked runs fail', async () => {
+    recordRecentRunId(RUN_2);
+    recordRecentRunId(RUN_1);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/health')) {
+        return new Response(JSON.stringify({ status: 'ok', database: 'ok' }), {
+          status: 200,
+        });
+      }
+      if (url.includes('/api/v1/runs?')) {
+        return new Response(JSON.stringify({}), { status: 404 });
+      }
+      if (url.endsWith('/api/v1/auth/providers')) {
+        return new Response(JSON.stringify({}), { status: 404 });
+      }
+      if (url.endsWith(`/api/v1/runs/${RUN_1}`)) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 'NOT_FOUND',
+              message: 'Run 1 missing.',
+              details: [],
+              request_id: 'req_404_1',
+            },
+          }),
+          { status: 404 },
+        );
+      }
+      if (url.endsWith(`/api/v1/runs/${RUN_2}`)) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 'SERVER_ERROR',
+              message: 'Run 2 server error.',
+              details: [],
+              request_id: 'req_500_2',
+            },
+          }),
+          { status: 500 },
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    const alerts = await screen.findAllByRole('alert');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent(
+      'Failed to hydrate tracked verification runs',
+    );
+    expect(alerts[0]).toHaveTextContent('Not found (HTTP 404)');
+    expect(alerts[0]).toHaveTextContent('Temporary server error');
+    expect(
+      screen.queryByText('No verification runs tracked in this session'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('filters runs by search query, job status, and test outcome, and clears history after confirmation', async () => {
+    recordRecentRunId(RUN_3);
+    recordRecentRunId(RUN_2);
+    recordRecentRunId(RUN_1);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/health')) {
+        return new Response(JSON.stringify({ status: 'ok', database: 'ok' }), {
+          status: 200,
+        });
+      }
+      if (url.includes('/api/v1/runs?')) {
+        return new Response(JSON.stringify({}), { status: 404 });
+      }
+      if (url.endsWith('/api/v1/auth/providers')) {
+        return new Response(JSON.stringify({}), { status: 404 });
+      }
+      if (url.endsWith(`/api/v1/runs/${RUN_1}`)) {
+        return new Response(
+          JSON.stringify(
+            makeRunStatus(RUN_1, {
+              repo_url: 'https://github.com/org/payments-api',
+              commit_sha: SHA,
+              job_status: 'completed',
+              test_outcome: 'passed',
+            }),
+          ),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith(`/api/v1/runs/${RUN_2}`)) {
+        return new Response(
+          JSON.stringify(
+            makeRunStatus(RUN_2, {
+              repo_url: 'https://github.com/org/auth-service',
+              commit_sha: SHA_2,
+              job_status: 'completed',
+              test_outcome: 'failed',
+            }),
+          ),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith(`/api/v1/runs/${RUN_3}`)) {
+        return new Response(
+          JSON.stringify(
+            makeRunStatus(RUN_3, {
+              repo_url: 'https://github.com/org/worker-cli',
+              commit_sha: SHA_3,
+              job_status: 'running',
+              test_outcome: 'not_run',
+            }),
+          ),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByText('https://github.com/org/payments-api'),
+    ).toBeInTheDocument();
+
+    const searchInput = screen.getByLabelText('Search tracked runs');
+    const jobSelect = screen.getByLabelText('Filter runs by job status');
+    const outcomeSelect = screen.getByLabelText('Filter runs by test outcome');
+
+    // Search by repository
+    fireEvent.change(searchInput, { target: { value: 'payments-api' } });
+    expect(screen.getByText('https://github.com/org/payments-api')).toBeInTheDocument();
+    expect(screen.queryByText('https://github.com/org/auth-service')).not.toBeInTheDocument();
+    expect(screen.getByText('Recent Runs (1 of 3)')).toBeInTheDocument();
+
+    // Search by commit SHA
+    fireEvent.change(searchInput, { target: { value: SHA_2.slice(0, 12) } });
+    expect(screen.getByText('https://github.com/org/auth-service')).toBeInTheDocument();
+    expect(screen.queryByText('https://github.com/org/payments-api')).not.toBeInTheDocument();
+
+    // Search by run ID
+    fireEvent.change(searchInput, { target: { value: RUN_3 } });
+    expect(screen.getByText('https://github.com/org/worker-cli')).toBeInTheDocument();
+
+    // Clear search and filter by job_status
+    fireEvent.change(searchInput, { target: { value: '' } });
+    fireEvent.change(jobSelect, { target: { value: 'running' } });
+    expect(screen.getByText('https://github.com/org/worker-cli')).toBeInTheDocument();
+    expect(screen.queryByText('https://github.com/org/payments-api')).not.toBeInTheDocument();
+
+    // Filter by test_outcome (combined -> empty filter state + Reset filters)
+    fireEvent.change(outcomeSelect, { target: { value: 'passed' } });
+    expect(
+      screen.getByText('No tracked runs match the selected filters'),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Reset filters' }));
+    expect(screen.getByText('Recent Runs (3)')).toBeInTheDocument();
+
+    // Filter by test_outcome alone
+    fireEvent.change(outcomeSelect, { target: { value: 'failed' } });
+    expect(screen.getByText('https://github.com/org/auth-service')).toBeInTheDocument();
+    expect(screen.queryByText('https://github.com/org/payments-api')).not.toBeInTheDocument();
+
+    // Clear session history with confirmation
+    fireEvent.click(screen.getByRole('button', { name: 'Clear session history' }));
+    const confirmRegion = screen.getByRole('region', {
+      name: 'Confirm clear session history',
+    });
+    expect(confirmRegion).toHaveTextContent('Clear all 3 locally tracked verification runs');
+
+    // Cancel keeps history intact
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByText('https://github.com/org/auth-service')).toBeInTheDocument();
+
+    // Confirm clears history and renders empty state
+    fireEvent.click(screen.getByRole('button', { name: 'Clear session history' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm clear' }));
+    expect(
+      await screen.findByText('No verification runs tracked in this session'),
+    ).toBeInTheDocument();
   });
 });

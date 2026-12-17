@@ -10,6 +10,7 @@ export interface SafeLogViewerProps {
   title?: string;
   maxLines?: number;
   maxChars?: number;
+  headingLevel?: 'h2' | 'h3';
 }
 
 /**
@@ -22,19 +23,21 @@ export function SafeLogViewer({
   title = 'Execution Logs',
   maxLines,
   maxChars,
+  headingLevel = 'h3',
 }: SafeLogViewerProps) {
   const sourceText = logs ? logs.text : (rawText ?? '');
   const sanitized = sanitizeLogText(sourceText);
   const bounded = boundLogOutput(sanitized, maxLines, maxChars);
   const isTruncated = Boolean(logs?.truncated || bounded.truncated);
+  const HeadingTag = headingLevel;
 
   return (
     <section className="cs-card" aria-label={title}>
       <div className="cs-card-header">
-        <h2 className="cs-card-title">
+        <HeadingTag className="cs-card-title">
           <Terminal size={16} aria-hidden="true" />
           <span>{title}</span>
-        </h2>
+        </HeadingTag>
         <span className="cs-card-meta cs-mono">
           {bounded.lineCount} {bounded.lineCount === 1 ? 'line' : 'lines'}
         </span>
@@ -42,7 +45,9 @@ export function SafeLogViewer({
 
       {isTruncated && (
         <div className="cs-log-notice" role="status">
-          Log output is bounded to the most recent {bounded.maxLinesApplied} lines for safe display.
+          {logs?.truncated
+            ? `Backend logs truncated at size limit — output is bounded to the most recent ${bounded.maxLinesApplied} lines for safe display.`
+            : `Log output is bounded to the most recent ${bounded.maxLinesApplied} lines for safe display.`}
         </div>
       )}
 

@@ -40,6 +40,7 @@ export function TestOutcomeBadge({
   return (
     <span
       className={`cs-badge cs-badge--${meta.tone}`}
+      data-testid="test-outcome-badge"
       aria-label={`${ariaPrefix}: ${meta.shortLabel}`}
     >
       <Icon size={13} aria-hidden="true" />

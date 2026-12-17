@@ -87,7 +87,7 @@ export function SignInNoticePage() {
     <div className="stack" style={{ maxWidth: "620px", margin: "1rem auto" }}>
       <div className="card stack">
         <div className="row-between">
-          <h1 style={{ margin: 0, fontSize: "1.35rem" }}>Account & Authentication</h1>
+          <h2 style={{ margin: 0, fontSize: "1.35rem" }}>Account & Authentication</h2>
           {providersStatus ? (
             <span
               className={`badge ${

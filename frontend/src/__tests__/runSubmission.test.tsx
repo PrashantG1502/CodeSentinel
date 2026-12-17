@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -20,11 +20,12 @@ describe("Run Submission Flow (/run/new)", () => {
       </MemoryRouter>
     );
 
-    await user.type(
-      screen.getByLabelText(/Repository URL/i),
-      "https://user:secret@github.com/org/repo"
-    );
-    await user.type(screen.getByLabelText(/Pinned Commit SHA/i), "abc1234");
+    fireEvent.change(screen.getByLabelText(/Repository URL/i), {
+      target: { value: "https://user:secret@github.com/org/repo" },
+    });
+    fireEvent.change(screen.getByLabelText(/Pinned Commit SHA/i), {
+      target: { value: "abc1234" },
+    });
     await user.click(screen.getByRole("button", { name: /Create Verification Run/i }));
 
     expect(
@@ -106,18 +107,19 @@ describe("Run Submission Flow (/run/new)", () => {
       </MemoryRouter>
     );
 
-    await user.type(
-      screen.getByLabelText(/Repository URL/i),
-      "https://github.com/example-org/codesentinel-sample"
-    );
-    await user.type(screen.getByLabelText(/Pinned Commit SHA/i), VALID_SHA);
+    fireEvent.change(screen.getByLabelText(/Repository URL/i), {
+      target: { value: "https://github.com/example-org/codesentinel-sample" },
+    });
+    fireEvent.change(screen.getByLabelText(/Pinned Commit SHA/i), {
+      target: { value: VALID_SHA },
+    });
     await user.click(screen.getByRole("button", { name: /Create Verification Run/i }));
 
     expect(await screen.findByTestId("job-status-badge")).toHaveTextContent(
-      "job: completed"
+      "Job: Completed"
     );
     expect(screen.getByTestId("test-outcome-badge")).toHaveTextContent(
-      "tests: passed"
+      "Tests: Passed"
     );
   });
 });

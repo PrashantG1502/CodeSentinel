@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   FolderGit2,
   LayoutDashboard,
@@ -38,6 +38,9 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
+const DRAWER_FOCUSABLE_SELECTOR =
+  'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+
 export function AppShell({
   pageTitle = 'Dashboard',
   headerActions,
@@ -50,6 +53,13 @@ export function AppShell({
   const [apiHealthy, setApiHealthy] = useState<boolean | null>(null);
   const [currentUser, setCurrentUser] = useState<AuthenticatedUserResponse | null>(null);
   const location = useLocation();
+
+  const mainRef = useRef<HTMLElement | null>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
+  const menuToggleRef = useRef<HTMLButtonElement | null>(null);
+  const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
+  const restoreTriggerFocusRef = useRef(false);
+  const wasMobileNavOpenRef = useRef(false);
 
   const loadHeaderStatus = useCallback(async () => {
     try {
@@ -81,9 +91,28 @@ export function AppShell({
     return () => window.removeEventListener('codesentinel:auth-changed', handler);
   }, [loadHeaderStatus]);
 
+  const closeMobileDrawer = useCallback((restoreFocus: boolean) => {
+    restoreTriggerFocusRef.current = restoreFocus;
+    setMobileNavOpen(false);
+  }, []);
+
   useEffect(() => {
+    restoreTriggerFocusRef.current = false;
     setMobileNavOpen(false);
   }, [location.pathname]);
+
+  useEffect(() => {
+    if (mobileNavOpen) {
+      wasMobileNavOpenRef.current = true;
+      drawerCloseRef.current?.focus();
+    } else if (wasMobileNavOpenRef.current) {
+      wasMobileNavOpenRef.current = false;
+      if (restoreTriggerFocusRef.current) {
+        restoreTriggerFocusRef.current = false;
+        menuToggleRef.current?.focus();
+      }
+    }
+  }, [mobileNavOpen]);
 
   useEffect(() => {
     if (!mobileNavOpen) {
@@ -92,26 +121,62 @@ export function AppShell({
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        setMobileNavOpen(false);
+        event.preventDefault();
+        closeMobileDrawer(true);
+        return;
+      }
+
+      if (event.key === 'Tab' && sidebarRef.current) {
+        const focusable = Array.from(
+          sidebarRef.current.querySelectorAll<HTMLElement>(DRAWER_FOCUSABLE_SELECTOR),
+        );
+        if (focusable.length === 0) {
+          return;
+        }
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        const active = document.activeElement;
+
+        if (event.shiftKey) {
+          if (active === first || !sidebarRef.current.contains(active)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !sidebarRef.current.contains(active)) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [mobileNavOpen]);
+  }, [mobileNavOpen, closeMobileDrawer]);
 
   return (
     <div className="cs-shell">
+      <a
+        href="#main-content"
+        className="cs-skip-link"
+        onClick={(event) => {
+          event.preventDefault();
+          mainRef.current?.focus();
+        }}
+      >
+        Skip to main content
+      </a>
+
       {mobileNavOpen && (
         <div
           className="cs-drawer-backdrop"
           aria-hidden="true"
-          onClick={() => setMobileNavOpen(false)}
+          onClick={() => closeMobileDrawer(true)}
         />
       )}
 
       <aside
         id="primary-sidebar"
+        ref={sidebarRef}
         className={`cs-sidebar${mobileNavOpen ? ' cs-sidebar--open' : ''}`}
         aria-label="Sidebar"
       >
@@ -125,10 +190,11 @@ export function AppShell({
               <span className="cs-brand-subtitle">Verification Console</span>
             </div>
             <button
+              ref={drawerCloseRef}
               type="button"
               className="cs-sidebar-close"
               aria-label="Close navigation menu"
-              onClick={() => setMobileNavOpen(false)}
+              onClick={() => closeMobileDrawer(true)}
             >
               <X size={16} aria-hidden="true" />
             </button>
@@ -164,12 +230,19 @@ export function AppShell({
         <header className="cs-header">
           <div className="cs-header-left">
             <button
+              ref={menuToggleRef}
               type="button"
               className="cs-menu-toggle"
-              aria-label={mobileNavOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              aria-label="Open navigation menu"
               aria-expanded={mobileNavOpen}
               aria-controls="primary-sidebar"
-              onClick={() => setMobileNavOpen((prev) => !prev)}
+              onClick={() => {
+                if (mobileNavOpen) {
+                  closeMobileDrawer(true);
+                } else {
+                  setMobileNavOpen(true);
+                }
+              }}
             >
               <Menu size={18} aria-hidden="true" />
             </button>
@@ -210,7 +283,15 @@ export function AppShell({
           </div>
         </header>
 
-        <main className="cs-main-content">{children}</main>
+        <main
+          id="main-content"
+          ref={mainRef}
+          tabIndex={-1}
+          aria-label="Main content"
+          className="cs-main-content"
+        >
+          {children}
+        </main>
       </div>
     </div>
   );

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -97,17 +97,18 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
     );
 
     expect(await screen.findByTestId("job-status-badge")).toHaveTextContent(
-      "job: completed"
+      "Job: Completed"
     );
     expect(screen.getAllByTestId("test-outcome-badge")[0]).toHaveTextContent(
-      "tests: failed"
+      "Tests: Failed"
     );
     expect(screen.getByText(/logs truncated at size limit/i)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Inspect/i }));
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toBeInTheDocument();
     expect(
-      screen.getByText(/Verify token expiration validation/i)
+      within(dialog).getByText(/Verify token expiration validation/i)
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Close/i }));
@@ -191,7 +192,7 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
     await user.click(cancelButton);
 
     expect(await screen.findByTestId("job-status-badge")).toHaveTextContent(
-      "job: cancelled"
+      "Job: Cancelled"
     );
   });
 });

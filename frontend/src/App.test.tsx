@@ -43,7 +43,7 @@ describe('AppShell and integrated navigation', () => {
 
     expect(screen.getByText('CodeSentinel')).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeInTheDocument();
-    expect(await screen.findByText('No verification runs found')).toBeInTheDocument();
+    expect(await screen.findByText('No recent verification runs')).toBeInTheDocument();
 
     const dashboardLink = screen.getByRole('link', { name: 'Dashboard' });
     const newVerificationLink = screen.getByRole('link', { name: 'New Verification' });
@@ -61,7 +61,9 @@ describe('AppShell and integrated navigation', () => {
     fireEvent.click(repositoriesLink);
     expect(screen.getByRole('heading', { level: 1, name: 'Repositories' })).toBeInTheDocument();
     expect(repositoriesLink).toHaveAttribute('aria-current', 'page');
-    expect(screen.getByText('Repositories workspace placeholder')).toBeInTheDocument();
+    expect(
+      await screen.findByText('Sign in to browse authorized GitHub repositories'),
+    ).toBeInTheDocument();
 
     fireEvent.click(settingsLink);
     expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument();
@@ -76,7 +78,7 @@ describe('AppShell and integrated navigation', () => {
       </MemoryRouter>,
     );
 
-    await screen.findByText('No verification runs found');
+    await screen.findByText('No recent verification runs');
 
     const toggleButton = screen.getByLabelText('Open navigation menu');
     const sidebar = screen.getByRole('complementary', { name: 'Sidebar' });
@@ -87,9 +89,44 @@ describe('AppShell and integrated navigation', () => {
     fireEvent.click(toggleButton);
     expect(toggleButton).toHaveAttribute('aria-expanded', 'true');
     expect(sidebar.className).toContain('cs-sidebar--open');
+    const closeDrawerBtn = screen.getByLabelText('Close navigation menu');
+    expect(closeDrawerBtn).toHaveFocus();
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(toggleButton).toHaveAttribute('aria-expanded', 'false');
     expect(sidebar.className).not.toContain('cs-sidebar--open');
+    expect(toggleButton).toHaveFocus();
+  });
+
+  it('provides a working skip-to-main-content link and restores drawer focus on Close button click', async () => {
+    mockBaselineApi();
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText('No recent verification runs');
+
+    const skipLink = screen.getByRole('link', { name: 'Skip to main content' });
+    const main = screen.getByRole('main', { name: 'Main content' });
+    expect(skipLink).toHaveAttribute('href', '#main-content');
+    expect(main).toHaveAttribute('id', 'main-content');
+
+    fireEvent.click(skipLink);
+    expect(main).toHaveFocus();
+
+    const toggleButton = screen.getByLabelText('Open navigation menu');
+    fireEvent.click(toggleButton);
+    const closeBtn = screen.getByLabelText('Close navigation menu');
+    expect(closeBtn).toHaveFocus();
+
+    // Shift+Tab from first item inside open drawer wraps to last navigation link
+    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
+    expect(screen.getByRole('link', { name: 'Settings' })).toHaveFocus();
+
+    fireEvent.click(closeBtn);
+    expect(toggleButton).toHaveAttribute('aria-expanded', 'false');
+    expect(toggleButton).toHaveFocus();
   });
 });

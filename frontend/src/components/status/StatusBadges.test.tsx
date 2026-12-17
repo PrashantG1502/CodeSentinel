@@ -50,6 +50,8 @@ describe('JobStatusBadge and TestOutcomeBadge', () => {
 
     expect(screen.getByLabelText('Job execution status: Completed')).toBeInTheDocument();
     expect(screen.getByLabelText('Test outcome: Failed')).toBeInTheDocument();
+    expect(screen.getByTestId('job-status-badge')).toHaveTextContent('Job: Completed');
+    expect(screen.getByTestId('test-outcome-badge')).toHaveTextContent('Tests: Failed');
   });
 
   it('supports check-level scope without the run-level Tests prefix', () => {

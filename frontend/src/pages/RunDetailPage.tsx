@@ -47,6 +47,7 @@ const UUID_RE =
 interface RunDetailBundle {
   status: RunStatusResponse;
   results: RunResultsResponse | null;
+  resultsError: unknown;
   persistedFindings: PersistedFinding[] | null;
   aiAnalysis: RunAiAnalysisResponse | null;
 }
@@ -76,31 +77,55 @@ export function RunDetailPage() {
         return {
           status,
           results: null,
+          resultsError: null,
           persistedFindings: null,
           aiAnalysis: null,
         };
       }
-      const results = await getRunResults(runId, signal);
 
-      const [findingsSettlement, aiSettlement] = await Promise.allSettled([
-        getRunFindings(runId, {}, signal),
-        getRunAiAnalysis(runId, signal),
-      ]);
+      try {
+        const results = await getRunResults(runId, signal);
+        const [findingsSettlement, aiSettlement] = await Promise.allSettled([
+          getRunFindings(runId, {}, signal),
+          getRunAiAnalysis(runId, signal),
+        ]);
 
-      const persistedFindings =
-        findingsSettlement.status === 'fulfilled' &&
-        Array.isArray(findingsSettlement.value?.items)
-          ? findingsSettlement.value.items
-          : null;
+        const persistedFindings =
+          findingsSettlement.status === 'fulfilled' &&
+          Array.isArray(findingsSettlement.value?.items)
+            ? findingsSettlement.value.items
+            : null;
 
-      const aiAnalysis =
-        aiSettlement.status === 'fulfilled' &&
-        aiSettlement.value &&
-        typeof aiSettlement.value.analysis_status === 'string'
-          ? aiSettlement.value
-          : null;
+        const aiAnalysis =
+          aiSettlement.status === 'fulfilled' &&
+          aiSettlement.value &&
+          typeof aiSettlement.value.analysis_status === 'string'
+            ? aiSettlement.value
+            : null;
 
-      return { status, results, persistedFindings, aiAnalysis };
+        return {
+          status,
+          results,
+          resultsError: null,
+          persistedFindings,
+          aiAnalysis,
+        };
+      } catch (err) {
+        if (
+          signal.aborted ||
+          (isApiError(err) && err.kind === 'aborted') ||
+          (err instanceof DOMException && err.name === 'AbortError')
+        ) {
+          throw err;
+        }
+        return {
+          status,
+          results: null,
+          resultsError: err,
+          persistedFindings: null,
+          aiAnalysis: null,
+        };
+      }
     },
     [runId],
   );
@@ -168,11 +193,16 @@ export function RunDetailPage() {
     });
   };
 
-  const statusData = data?.status ?? null;
-  const resultsData = data?.results ?? null;
+  const activeBundle =
+    data && data.status.run_id.toLowerCase() === runId.toLowerCase() ? data : null;
+  const statusData = activeBundle?.status ?? null;
+  const resultsData = activeBundle?.results ?? null;
+  const resultsError = activeBundle?.resultsError ?? null;
   const persistedFindings =
-    triageFindingsOverride ?? data?.persistedFindings ?? null;
-  const aiAnalysis = data?.aiAnalysis ?? null;
+    activeBundle !== null
+      ? (triageFindingsOverride ?? activeBundle.persistedFindings)
+      : null;
+  const aiAnalysis = activeBundle?.aiAnalysis ?? null;
 
   const mappedFindings = useMemo(
     () =>
@@ -183,6 +213,21 @@ export function RunDetailPage() {
         : [],
     [resultsData],
   );
+  const isTerminal =
+    statusData !== null && isTerminalJobStatus(statusData.job_status);
+
+  const apiErr = isApiError(error) ? error : null;
+  const isNotFound = apiErr?.statusCode === 404;
+  const isDisconnected =
+    apiErr?.kind === 'network_unavailable' || apiErr?.statusCode === 503;
+
+  const resultsApiErr = isApiError(resultsError) ? resultsError : null;
+  const isResultsDisconnected =
+    resultsApiErr?.kind === 'network_unavailable' || resultsApiErr?.statusCode === 503;
+
+  const cancelApiErr = isApiError(cancelError) ? cancelError : null;
+  const isRefreshing = viewState === 'refreshing';
+  const showLastKnownStatus = Boolean(error) && !isNotFound && statusData !== null;
 
   if (!isValidRunId) {
     return (
@@ -201,15 +246,6 @@ export function RunDetailPage() {
     );
   }
 
-  const isTerminal =
-    statusData !== null && isTerminalJobStatus(statusData.job_status);
-
-  const apiErr = isApiError(error) ? error : null;
-  const isDisconnected =
-    apiErr?.kind === 'network_unavailable' || apiErr?.statusCode === 503;
-
-  const cancelApiErr = isApiError(cancelError) ? cancelError : null;
-
   return (
     <section aria-labelledby="run-detail-heading" className="cs-stack">
       <div className="cs-row-between">
@@ -224,11 +260,11 @@ export function RunDetailPage() {
             type="button"
             className="cs-button"
             onClick={refresh}
-            disabled={viewState === 'loading' || viewState === 'refreshing'}
+            disabled={viewState === 'loading' || isRefreshing}
           >
-            Refresh
+            {isRefreshing ? 'Refreshing...' : 'Refresh'}
           </button>
-          {statusData && !isTerminal && (
+          {statusData && !isTerminal && !error && (
             <button
               type="button"
               className="cs-button cs-button--danger"
@@ -283,8 +319,13 @@ export function RunDetailPage() {
         />
       ) : null}
 
-      {statusData && (
+      {statusData && !isNotFound && (
         <div className="cs-card cs-stack">
+          {showLastKnownStatus && (
+            <div className="cs-advisory-note" role="status">
+              Last-known status (refresh failed) — current results, checks, findings, and logs are hidden until status refresh succeeds.
+            </div>
+          )}
           <div className="cs-row-between">
             <div className="cs-row">
               <JobStatusBadge status={statusData.job_status} />
@@ -362,7 +403,7 @@ export function RunDetailPage() {
         </div>
       )}
 
-      {resultsData && (
+      {!error && resultsData && (
         <>
           {resultsData.summary && (
             <div className="cs-card">
@@ -452,14 +493,45 @@ export function RunDetailPage() {
         </>
       )}
 
-      {statusData && !resultsData && !isTerminal && (
+      {!error && statusData && resultsError ? (
+        <div className="cs-stack">
+          {isResultsDisconnected ? (
+            <DisconnectedState
+              title="Execution results unavailable"
+              description={formatApiErrorMessage(resultsError)}
+              onRetry={isRefreshing ? undefined : refresh}
+              retryDisabled={isRefreshing}
+            />
+          ) : (
+            <ErrorState
+              title="Unable to load execution results"
+              description={formatApiErrorMessage(resultsError)}
+              code={resultsApiErr?.code}
+              requestId={resultsApiErr?.requestId}
+              details={resultsApiErr?.details}
+              onRetry={isRefreshing ? undefined : refresh}
+              retryDisabled={isRefreshing}
+            />
+          )}
+          {isRefreshing && (
+            <div className="cs-row" role="status">
+              <button type="button" className="cs-button" disabled aria-busy="true">
+                {isResultsDisconnected ? 'Rechecking...' : 'Retrying...'}
+              </button>
+              <span className="cs-help">Retrying execution results request...</span>
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {!error && statusData && !resultsData && !resultsError && !isTerminal && (
         <LoadingState
           title="Execution results pending"
           description="Checks, findings, and execution logs will be fetched once the verification job completes."
         />
       )}
 
-      {statusData && (
+      {!error && statusData && (
         aiAnalysis ? (
           <AiAnalysisPanel analysis={aiAnalysis} isTerminal={isTerminal} />
         ) : (
@@ -468,7 +540,7 @@ export function RunDetailPage() {
             availability={isTerminal ? 'unavailable' : 'pending'}
             unavailableTitle={
               isTerminal
-                ? 'AI analysis unavailable for this run'
+                ? 'AI analysis unavailable on current backend contract'
                 : 'AI analysis pending'
             }
             unavailableDescription={

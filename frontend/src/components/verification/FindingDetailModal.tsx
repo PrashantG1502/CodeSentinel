@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import type {
   FindingSeverity,
@@ -23,6 +23,9 @@ const SEVERITY_TONE: Record<
   info: 'neutral',
 };
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 function formatLocation(finding: VerificationFinding): string {
   if (finding.line !== undefined && finding.column !== undefined) {
     return `${finding.filePath}:${finding.line}:${finding.column}`;
@@ -37,15 +40,76 @@ export function FindingDetailModal({
   finding,
   onClose,
 }: FindingDetailModalProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const backdropPointerDownRef = useRef(false);
+
+  useEffect(() => {
+    if (finding) {
+      if (!wasOpenRef.current) {
+        previousFocusRef.current =
+          document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+        wasOpenRef.current = true;
+      }
+
+      if (closeButtonRef.current) {
+        closeButtonRef.current.focus();
+      } else {
+        dialogRef.current?.focus();
+      }
+    } else if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      const trigger = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (trigger && trigger.isConnected) {
+        trigger.focus();
+      }
+    }
+  }, [finding]);
+
   useEffect(() => {
     if (!finding) {
       return;
     }
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        event.preventDefault();
         onClose();
+        return;
+      }
+
+      if (event.key === 'Tab' && dialogRef.current) {
+        const focusable = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+        ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+
+        if (focusable.length === 0) {
+          event.preventDefault();
+          dialogRef.current.focus();
+          return;
+        }
+
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        const active = document.activeElement;
+
+        if (event.shiftKey) {
+          if (active === first || !dialogRef.current.contains(active)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !dialogRef.current.contains(active)) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
+
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [finding, onClose]);
@@ -58,17 +122,26 @@ export function FindingDetailModal({
     <div
       className="cs-modal-backdrop"
       role="presentation"
+      onMouseDown={(event) => {
+        backdropPointerDownRef.current = event.target === event.currentTarget;
+      }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) {
+        const clickedBackdrop =
+          event.target === event.currentTarget && backdropPointerDownRef.current;
+        backdropPointerDownRef.current = false;
+        if (clickedBackdrop) {
           onClose();
         }
       }}
     >
       <div
+        ref={dialogRef}
         className="cs-modal-panel"
         role="dialog"
         aria-modal="true"
         aria-labelledby="finding-detail-modal-title"
+        aria-describedby="finding-detail-modal-desc"
+        tabIndex={-1}
       >
         <div className="cs-card-header">
           <div className="cs-finding-title-group">
@@ -80,6 +153,7 @@ export function FindingDetailModal({
             </h2>
           </div>
           <button
+            ref={closeButtonRef}
             type="button"
             className="cs-button"
             onClick={onClose}
@@ -90,7 +164,7 @@ export function FindingDetailModal({
           </button>
         </div>
 
-        <div className="cs-stack">
+        <div id="finding-detail-modal-desc" className="cs-stack">
           <div className="cs-meta-grid">
             <div>
               <div className="cs-meta-label">Location</div>

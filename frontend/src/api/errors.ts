@@ -61,10 +61,19 @@ export function formatApiErrorMessage(error: unknown): string {
         return 'The request to the backend API timed out. Please retry.';
       case 'unconfigured_endpoint':
         return error.message;
-      case 'http_error':
-        return error.statusCode
+      case 'http_error': {
+        const baseMessage = error.statusCode
           ? `Backend returned HTTP ${error.statusCode}: ${error.message}`
           : error.message;
+        if (
+          error.statusCode === 429 &&
+          error instanceof CodeSentinelApiError &&
+          error.retryAfterSeconds !== undefined
+        ) {
+          return `${baseMessage} Retry after ${error.retryAfterSeconds}s.`;
+        }
+        return baseMessage;
+      }
       case 'invalid_response':
         return 'Backend returned an unexpected response format.';
       case 'aborted':

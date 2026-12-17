@@ -30,7 +30,10 @@ describe('NewRunPage (/run/new)', () => {
     expect(
       screen.getByText(/full 40-character hexadecimal Git SHA-1/i),
     ).toBeInTheDocument();
-    expect(fetchSpy).not.toHaveBeenCalled();
+    const runPostCalls = fetchSpy.mock.calls.filter(
+      ([url, init]) => String(url).endsWith('/api/v1/runs') && init?.method === 'POST',
+    );
+    expect(runPostCalls).toHaveLength(0);
   });
 
   it('prevents duplicate submissions while in flight, submits real contract payload, and navigates to /run/:runId', async () => {
@@ -149,19 +152,23 @@ describe('NewRunPage (/run/new)', () => {
   });
 
   it('displays backend validation error details and request_id honestly', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          error: {
-            code: 'VALIDATION_ERROR',
-            message: 'Request validation failed.',
-            details: [{ field: 'body.commit_sha', issue: 'Invalid SHA-1' }],
-            request_id: 'req_12345',
-          },
-        }),
-        { status: 422 },
-      ),
-    );
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/runs') && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: 'Request validation failed.',
+              details: [{ field: 'body.commit_sha', issue: 'Invalid SHA-1' }],
+              request_id: 'req_12345',
+            },
+          }),
+          { status: 422 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
 
     render(
       <MemoryRouter initialEntries={['/run/new']}>

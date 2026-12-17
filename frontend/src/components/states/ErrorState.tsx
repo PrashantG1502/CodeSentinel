@@ -10,6 +10,7 @@ export interface ErrorStateProps {
   details?: ApiErrorDetail[];
   onRetry?: () => void;
   retryLabel?: string;
+  retryDisabled?: boolean;
 }
 
 export function ErrorState({
@@ -20,7 +21,11 @@ export function ErrorState({
   details,
   onRetry,
   retryLabel = 'Retry',
+  retryDisabled = false,
 }: ErrorStateProps) {
+  const effectiveRetryLabel =
+    retryDisabled && retryLabel === 'Retry' ? 'Retrying...' : retryLabel;
+
   return (
     <div className="cs-state-panel cs-state-panel--error" role="alert">
       <AlertCircle size={18} aria-hidden="true" className="cs-state-icon" />
@@ -44,8 +49,14 @@ export function ErrorState({
         )}
         {onRetry && (
           <div className="cs-state-actions">
-            <button type="button" className="cs-button" onClick={onRetry}>
-              {retryLabel}
+            <button
+              type="button"
+              className="cs-button"
+              onClick={retryDisabled ? undefined : onRetry}
+              disabled={retryDisabled}
+              aria-busy={retryDisabled || undefined}
+            >
+              {effectiveRetryLabel}
             </button>
           </div>
         )}
