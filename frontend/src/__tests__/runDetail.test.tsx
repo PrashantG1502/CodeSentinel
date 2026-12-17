@@ -1,3 +1,4 @@
+
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -7,15 +8,79 @@ import { AppRoutes } from "../App";
 const RUN_ID = "550e8400-e29b-41d4-a716-446655440000";
 const SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 
+function mockTerminalRun(
+  status: "failed" | "timed_out",
+  errorCode: string,
+  errorMessage: string
+) {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = String(input);
+
+    if (url.endsWith("/health")) {
+      return new Response(
+        JSON.stringify({ status: "ok", database: "ok" }),
+        { status: 200 }
+      );
+    }
+
+    if (url.endsWith(`/api/v1/runs/${RUN_ID}`)) {
+      return new Response(
+        JSON.stringify({
+          run_id: RUN_ID,
+          repo_url: "https://github.com/example-org/codesentinel-sample",
+          commit_sha: SHA,
+          branch: "main",
+          job_status: status,
+          test_outcome: "not_run",
+          runner_id: null,
+          error_code: errorCode,
+          error_message: errorMessage,
+          created_at: "2026-12-14T18:00:00Z",
+          claimed_at: "2026-12-14T18:00:02Z",
+          started_at: "2026-12-14T18:00:03Z",
+          last_heartbeat_at: "2026-12-14T18:00:05Z",
+          completed_at: "2026-12-14T18:00:06Z",
+          updated_at: "2026-12-14T18:00:06Z",
+        }),
+        { status: 200 }
+      );
+    }
+
+    if (url.endsWith(`/api/v1/runs/${RUN_ID}/results`)) {
+      return new Response(
+        JSON.stringify({
+          run_id: RUN_ID,
+          commit_sha: SHA,
+          job_status: status,
+          test_outcome: "not_run",
+          summary: null,
+          checks: [],
+          findings: [],
+          logs_excerpt: null,
+          logs_truncated: false,
+          metrics: null,
+          started_at: "2026-12-14T18:00:03Z",
+          completed_at: "2026-12-14T18:00:06Z",
+        }),
+        { status: 200 }
+      );
+    }
+
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+}
+
 describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
   it("displays completed job with failed tests, truncated logs, and finding modal", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
+
       if (url.endsWith("/health")) {
         return new Response(JSON.stringify({ status: "ok", database: "ok" }), {
           status: 200,
         });
       }
+
       if (url.endsWith(`/api/v1/runs/${RUN_ID}`)) {
         return new Response(
           JSON.stringify({
@@ -38,6 +103,7 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
           { status: 200 }
         );
       }
+
       if (url.endsWith(`/api/v1/runs/${RUN_ID}/results`)) {
         return new Response(
           JSON.stringify({
@@ -86,10 +152,12 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
           { status: 200 }
         );
       }
+
       throw new Error(`Unexpected URL: ${url}`);
     });
 
     const user = userEvent.setup();
+
     render(
       <MemoryRouter initialEntries={[`/run/${RUN_ID}`]}>
         <AppRoutes />
@@ -99,32 +167,44 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
     expect(await screen.findByTestId("job-status-badge")).toHaveTextContent(
       "job: completed"
     );
+
     expect(screen.getAllByTestId("test-outcome-badge")[0]).toHaveTextContent(
       "tests: failed"
     );
+
     expect(screen.getByText(/logs truncated at size limit/i)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Inspect/i }));
+
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+
     expect(
       screen.getByText(/Verify token expiration validation/i)
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Close/i }));
+
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("cancels an active queued run", async () => {
     let cancelled = false;
+
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
+
       if (url.endsWith("/health")) {
         return new Response(JSON.stringify({ status: "ok", database: "ok" }), {
           status: 200,
         });
       }
-      if (url.endsWith(`/api/v1/runs/${RUN_ID}/cancel`) && init?.method === "POST") {
+
+      if (
+        url.endsWith(`/api/v1/runs/${RUN_ID}/cancel`) &&
+        init?.method === "POST"
+      ) {
         cancelled = true;
+
         return new Response(
           JSON.stringify({
             run_id: RUN_ID,
@@ -136,6 +216,7 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
           { status: 200 }
         );
       }
+
       if (url.endsWith(`/api/v1/runs/${RUN_ID}`)) {
         return new Response(
           JSON.stringify({
@@ -158,6 +239,7 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
           { status: 200 }
         );
       }
+
       if (url.endsWith(`/api/v1/runs/${RUN_ID}/results`)) {
         return new Response(
           JSON.stringify({
@@ -177,21 +259,66 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
           { status: 200 }
         );
       }
+
       throw new Error(`Unexpected URL: ${url}`);
     });
 
     const user = userEvent.setup();
+
     render(
       <MemoryRouter initialEntries={[`/run/${RUN_ID}`]}>
         <AppRoutes />
       </MemoryRouter>
     );
 
-    const cancelButton = await screen.findByRole("button", { name: /Cancel Run/i });
+    const cancelButton = await screen.findByRole("button", {
+      name: /Cancel Run/i,
+    });
+
     await user.click(cancelButton);
 
     expect(await screen.findByTestId("job-status-badge")).toHaveTextContent(
       "job: cancelled"
     );
+  });
+
+  it("displays a failed job and its execution error", async () => {
+    const errorMessage = "Runner execution failed.";
+
+    mockTerminalRun("failed", "RUNNER_FAILED", errorMessage);
+
+    render(
+      <MemoryRouter initialEntries={[`/run/${RUN_ID}`]}>
+        <AppRoutes />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByTestId("job-status-badge")).toHaveTextContent(
+      "job: failed"
+    );
+
+    expect(
+      screen.getByText("RUNNER_FAILED").closest(".alert")
+    ).toHaveTextContent(errorMessage);
+  });
+
+  it("displays a timed-out job and its execution error", async () => {
+    const errorMessage = "Run exceeded the maximum execution time.";
+
+    mockTerminalRun("timed_out", "RUN_TIMEOUT", errorMessage);
+
+    render(
+      <MemoryRouter initialEntries={[`/run/${RUN_ID}`]}>
+        <AppRoutes />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByTestId("job-status-badge")).toHaveTextContent(
+      "job: timed_out"
+    );
+
+    expect(
+      screen.getByText("RUN_TIMEOUT").closest(".alert")
+    ).toHaveTextContent(errorMessage);
   });
 });
