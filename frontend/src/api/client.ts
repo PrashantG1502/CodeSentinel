@@ -1,0 +1,154 @@
+import type { ApiErrorDetail, ApiErrorEnvelope } from "../types/contracts";
+
+const DEFAULT_API_BASE_URL = "http://localhost:3001";
+const SESSION_TOKEN_KEY = "codesentinel.bearer_token";
+
+export function getApiBaseUrl(): string {
+  const configured = import.meta.env.VITE_API_BASE_URL?.trim();
+  const base = configured && configured.length > 0 ? configured : DEFAULT_API_BASE_URL;
+  return base.replace(/\/+$/, "");
+}
+
+export function buildApiUrl(path: string): string {
+  const base = getApiBaseUrl();
+  if (!base) {
+    return path;
+  }
+  // In Vite proxy mode (VITE_API_BASE_URL="/api"), avoid double-prefixing /api/... or /health
+  if (
+    base === "/api" &&
+    (path === "/api" || path.startsWith("/api/") || path === "/health")
+  ) {
+    return path;
+  }
+  return `${base}${path}`;
+}
+
+export function getStoredAccessToken(): string | null {
+  try {
+    const token = window.sessionStorage.getItem(SESSION_TOKEN_KEY)?.trim();
+    return token && token.length > 0 ? token : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredAccessToken(token: string | null): void {
+  try {
+    const cleaned = token?.trim() ?? "";
+    if (!cleaned) {
+      window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
+    } else {
+      window.sessionStorage.setItem(SESSION_TOKEN_KEY, cleaned);
+    }
+  } catch {
+    // Ignore storage access errors in restricted browsers
+  }
+}
+
+export class CodeSentinelApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details: ApiErrorDetail[];
+  readonly requestId?: string;
+  readonly retryAfterSeconds?: number;
+
+  constructor(params: {
+    status: number;
+    code: string;
+    message: string;
+    details?: ApiErrorDetail[];
+    requestId?: string;
+    retryAfterSeconds?: number;
+  }) {
+    super(params.message);
+    this.name = "CodeSentinelApiError";
+    this.status = params.status;
+    this.code = params.code;
+    this.details = params.details ?? [];
+    this.requestId = params.requestId;
+    this.retryAfterSeconds = params.retryAfterSeconds;
+  }
+}
+
+function isApiErrorEnvelope(value: unknown): value is ApiErrorEnvelope {
+  if (typeof value !== "object" || value === null) return false;
+  const err = (value as Record<string, unknown>).error;
+  if (typeof err !== "object" || err === null) return false;
+  return (
+    typeof (err as Record<string, unknown>).code === "string" &&
+    typeof (err as Record<string, unknown>).message === "string"
+  );
+}
+
+export async function requestJson<T>(
+  path: string,
+  init: RequestInit = {}
+): Promise<T> {
+  const url = buildApiUrl(path);
+  const headers = new Headers(init.headers);
+  if (init.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (!headers.has("Authorization")) {
+    const bearer = getStoredAccessToken();
+    if (bearer) {
+      headers.set("Authorization", `Bearer ${bearer}`);
+    }
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...init,
+      headers,
+      credentials: init.credentials ?? "include",
+    });
+  } catch (err) {
+    throw new CodeSentinelApiError({
+      status: 0,
+      code: "NETWORK_ERROR",
+      message:
+        err instanceof Error && err.message
+          ? `Unable to reach CodeSentinel API (${err.message}).`
+          : "Unable to reach CodeSentinel API.",
+    });
+  }
+
+  const rawText = response.status === 204 ? "" : await response.text();
+  let parsed: unknown = null;
+  if (rawText) {
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!response.ok) {
+    const retryHeader = response.headers?.get("Retry-After");
+    const retryAfterSeconds = retryHeader ? Number.parseInt(retryHeader, 10) : undefined;
+    if (isApiErrorEnvelope(parsed)) {
+      throw new CodeSentinelApiError({
+        status: response.status,
+        code: parsed.error.code,
+        message: parsed.error.message,
+        details: parsed.error.details,
+        requestId: parsed.error.request_id,
+        retryAfterSeconds: Number.isFinite(retryAfterSeconds)
+          ? retryAfterSeconds
+          : undefined,
+      });
+    }
+    throw new CodeSentinelApiError({
+      status: response.status,
+      code: `HTTP_${response.status}`,
+      message: response.statusText || `Request failed with status ${response.status}`,
+      retryAfterSeconds: Number.isFinite(retryAfterSeconds)
+        ? retryAfterSeconds
+        : undefined,
+    });
+  }
+
+  return (rawText ? parsed : undefined) as T;
+}

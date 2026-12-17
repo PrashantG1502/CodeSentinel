@@ -68,6 +68,38 @@ class UnauthorizedError(ApiError):
         )
 
 
+class ForbiddenError(ApiError):
+    """Authenticated caller lacks permission to access or modify resource (403)."""
+
+    def __init__(
+        self,
+        message: str = "You do not have permission to access this resource.",
+        code: str = "FORBIDDEN",
+    ) -> None:
+        super().__init__(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code=code,
+            message=message,
+        )
+
+
+class RateLimitError(ApiError):
+    """Request rate limit exceeded (429)."""
+
+    def __init__(
+        self,
+        *,
+        retry_after_seconds: int,
+        message: str = "Rate limit exceeded. Please retry later.",
+    ) -> None:
+        super().__init__(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            code="RATE_LIMIT_EXCEEDED",
+            message=message,
+            headers={"Retry-After": str(max(1, retry_after_seconds))},
+        )
+
+
 class DatabaseUnavailableError(ApiError):
     """PostgreSQL connectivity or configuration error (503)."""
 

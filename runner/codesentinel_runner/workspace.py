@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 import shutil
 import stat
 import subprocess
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Optional
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from codesentinel_contracts.validators import validate_commit_sha, validate_repo_url
 
-from codesentinel_runner.logging import sanitize_log_text
+from codesentinel_runner.logging import register_redacted_secret, sanitize_log_text
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +39,11 @@ def _handle_remove_readonly(
         pass
 
 
-def _minimal_git_env() -> dict[str, str]:
+def _minimal_git_env(
+    *,
+    git_auth: Optional[tuple[str, str]] = None,
+    repo_url: Optional[str] = None,
+) -> dict[str, str]:
     """Build a minimal environment for git without exposing runner/host secrets."""
     env: dict[str, str] = {
         "GIT_TERMINAL_PROMPT": "0",
@@ -49,6 +55,22 @@ def _minimal_git_env() -> dict[str, str]:
         val = os.environ.get(key)
         if val:
             env[key] = val
+
+    if git_auth is not None and repo_url:
+        username, token = git_auth
+        parsed = urlsplit(repo_url.strip())
+        if parsed.scheme.lower() in {"http", "https"} and parsed.netloc:
+            register_redacted_secret(token)
+            raw_pair = f"{username}:{token}".encode("utf-8")
+            encoded_basic = base64.b64encode(raw_pair).decode("ascii")
+            register_redacted_secret(encoded_basic)
+            origin = f"{parsed.scheme.lower()}://{parsed.netloc}/"
+            env["GIT_CONFIG_COUNT"] = "2"
+            env["GIT_CONFIG_KEY_0"] = f"http.{origin}.extraheader"
+            env["GIT_CONFIG_VALUE_0"] = f"Authorization: Basic {encoded_basic}"
+            env["GIT_CONFIG_KEY_1"] = "credential.helper"
+            env["GIT_CONFIG_VALUE_1"] = ""
+
     return env
 
 
@@ -96,6 +118,8 @@ class GitWorkspaceManager:
         *,
         empty_hooks_dir: Path,
         cwd: Path | None = None,
+        git_auth: Optional[tuple[str, str]] = None,
+        repo_url: Optional[str] = None,
     ) -> str:
         cmd = [
             self._git_binary,
@@ -117,7 +141,7 @@ class GitWorkspaceManager:
             completed = subprocess.run(
                 cmd,
                 cwd=cwd,
-                env=_minimal_git_env(),
+                env=_minimal_git_env(git_auth=git_auth, repo_url=repo_url),
                 capture_output=True,
                 text=True,
                 timeout=self._clone_timeout_seconds,
@@ -164,6 +188,7 @@ class GitWorkspaceManager:
         commit_sha: str,
         repo_dir: Path,
         empty_hooks_dir: Path,
+        git_auth: Optional[tuple[str, str]] = None,
     ) -> str:
         """Clone repository with hooks/symlinks disabled and checkout exact commit_sha."""
         try:
@@ -185,6 +210,8 @@ class GitWorkspaceManager:
                 str(repo_dir),
             ],
             empty_hooks_dir=empty_hooks_dir,
+            git_auth=git_auth,
+            repo_url=safe_url,
         )
 
         self._run_git(

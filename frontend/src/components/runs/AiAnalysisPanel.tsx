@@ -1,0 +1,110 @@
+import type { RunAiAnalysisResponse } from "../../types/contracts";
+
+function analysisTone(status: string): string {
+  switch (status) {
+    case "completed":
+      return "badge-success";
+    case "degraded":
+      return "badge-warning";
+    case "skipped":
+    default:
+      return "badge-neutral";
+  }
+}
+
+export function AiAnalysisPanel({
+  analysis,
+  isTerminal,
+}: {
+  analysis: RunAiAnalysisResponse | null;
+  isTerminal: boolean;
+}) {
+  return (
+    <div className="card stack" data-testid="ai-analysis-panel">
+      <div className="row-between">
+        <div className="row" style={{ flexWrap: "wrap" }}>
+          <h3 style={{ margin: 0 }}>AI Triage & Grounded Facts</h3>
+          {analysis ? (
+            <span className={`badge ${analysisTone(analysis.analysis_status)}`}>
+              ai: {analysis.analysis_status}
+            </span>
+          ) : (
+            <span className="badge badge-neutral">
+              {isTerminal ? "ai: unavailable" : "ai: awaiting completion"}
+            </span>
+          )}
+        </div>
+        {analysis ? (
+          <span className="help-text mono">
+            {analysis.provider}
+            {analysis.model ? ` / ${analysis.model}` : ""}
+          </span>
+        ) : null}
+      </div>
+
+      {!analysis ? (
+        <div className="help-text">
+          {isTerminal
+            ? "No persisted AI analysis record is available for this run."
+            : "AI analysis runs after isolated test execution finishes."}
+        </div>
+      ) : (
+        <div className="stack">
+          <div
+            className="card stack"
+            style={{ backgroundColor: "var(--bg-primary)", gap: "0.4rem" }}
+          >
+            <div className="row">
+              <span className="badge badge-info">AI Suggestion Summary</span>
+              {analysis.rejected_ungrounded_count > 0 ? (
+                <span className="help-text">
+                  Filtered {analysis.rejected_ungrounded_count} ungrounded AI candidate(s)
+                </span>
+              ) : null}
+            </div>
+            <p style={{ margin: 0 }}>{analysis.summary}</p>
+            {analysis.diagnostic_note ? (
+              <div className="help-text">{analysis.diagnostic_note}</div>
+            ) : null}
+          </div>
+
+          <div className="stack" style={{ gap: "0.4rem" }}>
+            <div className="row">
+              <span className="badge badge-success">Verified Execution Facts</span>
+              <span className="help-text">
+                Extracted deterministically from runner output (not AI-generated)
+              </span>
+            </div>
+            {analysis.verified_facts.length === 0 ? (
+              <div className="help-text">No failure facts extracted from execution.</div>
+            ) : (
+              <div className="stack" style={{ gap: "0.4rem" }}>
+                {analysis.verified_facts.map((fact, idx) => (
+                  <div
+                    key={`${fact.source}-${idx}`}
+                    className="card"
+                    style={{ backgroundColor: "var(--bg-primary)", padding: "0.65rem" }}
+                  >
+                    <div className="row" style={{ flexWrap: "wrap" }}>
+                      <span className="badge badge-neutral">{fact.source}</span>
+                      <strong>{fact.summary}</strong>
+                      {fact.file_path ? (
+                        <span className="help-text mono">
+                          {fact.file_path}
+                          {fact.line !== null ? `:${fact.line}` : ""}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="help-text mono" style={{ marginTop: "0.25rem" }}>
+                      {fact.evidence}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

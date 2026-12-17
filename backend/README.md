@@ -25,6 +25,7 @@ python -m venv .venv
 # source .venv/bin/activate
 
 pip install -e ../contracts
+pip install --no-deps -e ../ai
 pip install -e ".[dev]"
 ```
 
@@ -54,19 +55,38 @@ alembic downgrade -1
 ```
 
 Schema tables created:
-- `users` (placeholder for post-demo OAuth identity)
-- `workspaces` (placeholder for future multi-tenant scoping)
-- `verification_runs` (pinned `commit_sha`, `job_status`, `test_outcome`, runner lease & timestamps)
+- `users` (user identity & OAuth provider subject)
+- `workspaces` (multi-tenant workspace scoping)
+- `verification_runs` (pinned `commit_sha`, `owner_user_id`, `job_status`, `test_outcome`, runner lease & timestamps)
 - `run_results` (structured `checks`, `findings`, `metrics`, bounded `logs_excerpt`, submission digest)
+- `findings` (normalized persistent findings separating `runner` verified facts from `ai` suggestions and triage status `open | accepted | dismissed | fixed`)
+- `run_ai_analyses` (persisted post-run AI summaries, `verified_facts`, and degraded/skipped status diagnostics)
 
 ---
 
-## 4. Running the API Server
+## 4. Configuration Diagnostics & Running the API Server
 
-From `CodeSentinel/backend/`:
+Environment loading is CWD-independent with precedence:
+1. Shell / process environment variables (`$env:DATABASE_URL`, etc.)
+2. `backend\.env`
+3. Repository root `.env.local`
+4. Repository root `.env`
 
-```bash
-uvicorn app.main:app --host 0.0.0.0 --port 3001 --reload
+Safe non-secret configuration and database check (Windows PowerShell, from repo root or `backend\`):
+
+```powershell
+# From repo root:
+.\.venv\Scripts\python.exe -m app.core.config --check-db
+```
+
+Run the API server from repo root or `backend\`:
+
+```powershell
+# From repo root:
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 3001
+
+# Or from backend\:
+..\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 3001
 ```
 
 Interactive OpenAPI docs: `http://localhost:3001/docs`
@@ -77,10 +97,21 @@ Interactive OpenAPI docs: `http://localhost:3001/docs`
 
 ### Public / Frontend (Member 2) & AI (Member 4)
 - `GET /health` — Service & PostgreSQL readiness check (`200` when ready, `503` when DB unavailable)
+- `GET /api/v1/runs` — Paginated, filtered run list (`limit`, `offset`, `job_status`, `test_outcome`, `repo_url`, `commit_sha`, `workspace_id`) scoped to the caller
 - `POST /api/v1/runs` — Validate run request, pin `commit_sha`, create `queued` run (`201`, or `200` on idempotent replay)
 - `GET /api/v1/runs/{run_id}` — Retrieve `job_status`, `test_outcome`, runner & lifecycle timestamps
-- `GET /api/v1/runs/{run_id}/results` — Retrieve structured checks, findings, metrics, and bounded logs
+- `GET /api/v1/runs/{run_id}/results` — Retrieve structured checks, runner findings, metrics, and bounded logs
+- `GET /api/v1/runs/{run_id}/findings` — Retrieve persistent findings and triage status (`status`, `severity`, `include_ai`)
+- `GET /api/v1/runs/{run_id}/ai-analysis` — Retrieve grounded AI summary, separate `verified_facts`, and AI suggestions
 - `POST /api/v1/runs/{run_id}/cancel` — Cancel `queued`, `claimed`, or `running` run (`409` if already completed/failed/timed out)
+- `PATCH /api/v1/findings/{finding_id}` — Update finding triage status (`open | accepted | dismissed | fixed`) and resolution note
+
+### Authentication & OAuth (`/api/v1/auth`)
+- `GET /api/v1/auth/providers` — Reports `auth_required` and whether Google/GitHub OAuth credentials are configured
+- `GET /api/v1/auth/me` — Returns authenticated user profile via Bearer JWT or HttpOnly `cs_session` cookie
+- `POST /api/v1/auth/logout` — Clears session cookie
+- `GET /api/v1/auth/google` / `/callback` — Real Google OAuth 2.0 flow (`503 OAUTH_NOT_CONFIGURED` until `GOOGLE_CLIENT_ID` & `GOOGLE_CLIENT_SECRET` are set)
+- `GET /api/v1/auth/github` / `/callback` — Real GitHub OAuth flow (`503 OAUTH_NOT_CONFIGURED` until `GITHUB_CLIENT_ID` & `GITHUB_CLIENT_SECRET` are set)
 
 ### Runner-Only (Member 3, `Authorization: Bearer <RUNNER_AUTH_TOKEN>`)
 - `POST /api/v1/runner/claim` — Atomically claim next `queued` job via `FOR UPDATE SKIP LOCKED`
@@ -89,12 +120,23 @@ Interactive OpenAPI docs: `http://localhost:3001/docs`
 
 ---
 
-## 6. Running Tests
+## 6. Running Tests (Windows PowerShell)
 
-```bash
-cd CodeSentinel/backend
-pytest -v
+**Ordinary backend test suite (uses isolated SQLite fallback when `TEST_DATABASE_URL` is unset):**
+
+```powershell
+# From repo root (or inside backend\ using ..\.venv\Scripts\python.exe -m pytest tests -v):
+.\.venv\Scripts\python.exe -m pytest backend\tests -v
 ```
 
-- If `TEST_DATABASE_URL` is set and reachable within 5 seconds, Alembic migrations and all integration tests (including live `FOR UPDATE SKIP LOCKED` concurrency tests) run against that PostgreSQL database.
+**PostgreSQL integration tests (must point `TEST_DATABASE_URL` to a dedicated test database — never the application database):**
+
+```powershell
+$env:TEST_DATABASE_URL = "postgresql+psycopg://postgres:your-test-password@localhost:5432/codesentinel_test"
+.\.venv\Scripts\python.exe -m pytest backend\tests -v
+Remove-Item Env:TEST_DATABASE_URL
+```
+
+- If `TEST_DATABASE_URL` is set and distinct from the application `DATABASE_URL`, Alembic migrations and live `FOR UPDATE SKIP LOCKED` / PostgreSQL integration tests run against that test database.
+- If `TEST_DATABASE_URL` matches the application database, `conftest.py` refuses to run destructive fixtures (`TRUNCATE` / Alembic downgrade).
 - Otherwise, PostgreSQL-only live tests (`@pytest.mark.postgres`) skip with the exact diagnostic reason, offline Alembic PostgreSQL DDL and `FOR UPDATE SKIP LOCKED` SQL compilation tests run via mocks/dialect compilation, and API/lifecycle/auth/idempotency tests execute against an isolated SQLite fallback.

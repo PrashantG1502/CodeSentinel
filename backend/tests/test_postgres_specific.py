@@ -5,7 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from alembic import command
@@ -20,14 +20,14 @@ from codesentinel_contracts import (
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.db.models import RunResult, VerificationRun
+from app.db.models import RunResult, User, VerificationRun, Workspace
 from app.main import create_app
 from app.services import runner_service
-from tests.conftest import BACKEND_ROOT, RUNNER_TEST_TOKEN
+from backend.tests.conftest import BACKEND_ROOT, RUNNER_TEST_TOKEN
 
 
 def test_alembic_offline_sql_generates_postgres_schema_and_indexes(capsys) -> None:
@@ -45,15 +45,61 @@ def test_alembic_offline_sql_generates_postgres_schema_and_indexes(capsys) -> No
     assert "CREATE TABLE workspaces" in ddl
     assert "CREATE TABLE verification_runs" in ddl
     assert "CREATE TABLE run_results" in ddl
+    assert "CREATE TABLE findings" in ddl
+    assert "ALTER TABLE findings ALTER COLUMN title TYPE VARCHAR(256)" in ddl
+    assert "fk_verification_runs_workspace_id_workspaces" in ddl
     assert "uq_verification_runs_idempotency_key" in ddl
     assert "WHERE idempotency_key IS NOT NULL" in ddl
     assert "JSONB" in ddl
     assert "UUID" in ddl
 
 
+def test_alembic_offline_sql_migration_0003_upgrade_and_downgrade(capsys) -> None:
+    """Verify migration 0003 emits reversible PostgreSQL DDL for findings.title."""
+    alembic_cfg = Config(str(BACKEND_ROOT / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
+    alembic_cfg.set_main_option(
+        "sqlalchemy.url", "postgresql+psycopg://postgres:pass@localhost:5432/codesentinel"
+    )
+
+    command.upgrade(alembic_cfg, "20261215_0002:20261215_0003", sql=True)
+    up_ddl = capsys.readouterr().out
+    assert "ALTER TABLE findings ALTER COLUMN title TYPE VARCHAR(256)" in up_ddl
+
+    command.downgrade(alembic_cfg, "20261215_0003:20261215_0002", sql=True)
+    down_ddl = capsys.readouterr().out
+    assert "ALTER TABLE findings ALTER COLUMN title TYPE VARCHAR(200)" in down_ddl
+
+
+def test_alembic_offline_sql_migration_0004_upgrade_and_downgrade(capsys) -> None:
+    """Verify migration 0004 emits orphan cleanup, ON DELETE SET NULL FK, and clean downgrade."""
+    alembic_cfg = Config(str(BACKEND_ROOT / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
+    alembic_cfg.set_main_option(
+        "sqlalchemy.url", "postgresql+psycopg://postgres:pass@localhost:5432/codesentinel"
+    )
+
+    command.upgrade(alembic_cfg, "20261215_0003:20261215_0004", sql=True)
+    up_ddl = capsys.readouterr().out
+    assert "UPDATE verification_runs SET workspace_id = NULL" in up_ddl
+    assert "NOT EXISTS (SELECT 1 FROM workspaces WHERE workspaces.id = verification_runs.workspace_id)" in up_ddl
+    assert (
+        "ALTER TABLE verification_runs "
+        "ADD CONSTRAINT fk_verification_runs_workspace_id_workspaces "
+        "FOREIGN KEY(workspace_id) REFERENCES workspaces (id) ON DELETE SET NULL"
+    ) in up_ddl
+
+    command.downgrade(alembic_cfg, "20261215_0004:20261215_0003", sql=True)
+    down_ddl = capsys.readouterr().out
+    assert (
+        "ALTER TABLE verification_runs DROP CONSTRAINT fk_verification_runs_workspace_id_workspaces"
+        in down_ddl
+    )
+
+
 def test_probe_postgres_captures_error_and_redacts_password() -> None:
     """Verify PostgreSQL probe fails fast with strict timeout and masked credentials."""
-    from tests.conftest import _probe_postgres
+    from backend.tests.conftest import _probe_postgres
 
     secret_pw = "super-secret-pg-pass"
     url, error = _probe_postgres(
@@ -99,7 +145,9 @@ def test_claim_next_run_invokes_skip_locked_query_when_mocked() -> None:
 
 
 @pytest.mark.postgres
-def test_live_alembic_upgrade_downgrade_cycle(live_postgres_url: str) -> None:
+def test_live_alembic_upgrade_downgrade_cycle(
+    live_postgres_url: str, clean_tables: None
+) -> None:
     """Execute real Alembic upgrade/downgrade/upgrade cycle against PostgreSQL."""
     alembic_cfg = Config(str(BACKEND_ROOT / "alembic.ini"))
     alembic_cfg.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
@@ -306,3 +354,281 @@ def test_live_postgres_transaction_rollback_and_idempotent_submission(
     app_engine = getattr(app.state, "engine", None)
     if app_engine is not None:
         app_engine.dispose()
+
+
+@pytest.mark.postgres
+def test_live_postgres_workspace_fk_and_orphan_cleanup_migration_0004(
+    live_postgres_url: str,
+    clean_tables: None,
+) -> None:
+    """Verify migration 0004 cleans dangling workspace_id values and enforces PostgreSQL FK."""
+    alembic_cfg = Config(str(BACKEND_ROOT / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
+    alembic_cfg.set_main_option("sqlalchemy.url", live_postgres_url.replace("%", "%%"))
+
+    command.downgrade(alembic_cfg, "20261215_0003")
+
+    user_id = uuid4()
+    valid_ws_id = uuid4()
+    orphan_ws_id = uuid4()
+    valid_run_id = uuid4()
+    orphan_run_id = uuid4()
+
+    eng = create_engine(live_postgres_url)
+    try:
+        with Session(eng) as session:
+            session.add(
+                User(
+                    id=user_id,
+                    email="pg-ws-owner@example.com",
+                    display_name="PG Workspace Owner",
+                )
+            )
+            session.flush()
+            session.add(
+                Workspace(
+                    id=valid_ws_id,
+                    owner_user_id=user_id,
+                    name="Valid PG Workspace",
+                    slug=f"pg-ws-{valid_ws_id}",
+                )
+            )
+            session.flush()
+            session.add(
+                VerificationRun(
+                    id=valid_run_id,
+                    workspace_id=valid_ws_id,
+                    owner_user_id=user_id,
+                    repo_url="https://github.com/example-org/repo",
+                    commit_sha="a" * 40,
+                    request_fingerprint="1" * 64,
+                )
+            )
+            session.add(
+                VerificationRun(
+                    id=orphan_run_id,
+                    workspace_id=orphan_ws_id,
+                    owner_user_id=user_id,
+                    repo_url="https://github.com/example-org/repo",
+                    commit_sha="b" * 40,
+                    request_fingerprint="2" * 64,
+                )
+            )
+            session.commit()
+
+        command.upgrade(alembic_cfg, "head")
+
+        with Session(eng) as session:
+            valid_run = session.get(VerificationRun, valid_run_id)
+            orphan_run = session.get(VerificationRun, orphan_run_id)
+            assert valid_run is not None
+            assert valid_run.workspace_id == valid_ws_id
+            assert valid_run.owner_user_id == user_id
+            assert orphan_run is not None
+            assert orphan_run.workspace_id is None
+            assert orphan_run.owner_user_id == user_id
+
+            session.add(
+                VerificationRun(
+                    id=uuid4(),
+                    workspace_id=uuid4(),
+                    owner_user_id=user_id,
+                    repo_url="https://github.com/example-org/repo",
+                    commit_sha="c" * 40,
+                    request_fingerprint="3" * 64,
+                )
+            )
+            with pytest.raises(IntegrityError):
+                session.commit()
+            session.rollback()
+    finally:
+        eng.dispose()
+
+
+@pytest.mark.postgres
+def test_live_postgres_finding_title_256_chars_and_migration_0003(
+    live_postgres_url: str,
+    clean_tables: None,
+) -> None:
+    """Verify 200/256-char finding titles persist on live PostgreSQL and 0003 downgrades/upgrades."""
+    alembic_cfg = Config(str(BACKEND_ROOT / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
+    alembic_cfg.set_main_option("sqlalchemy.url", live_postgres_url.replace("%", "%%"))
+
+    def _title_max_len() -> int | None:
+        eng = create_engine(live_postgres_url)
+        try:
+            with eng.connect() as conn:
+                return conn.execute(
+                    text(
+                        "SELECT character_maximum_length "
+                        "FROM information_schema.columns "
+                        "WHERE table_schema = 'public' "
+                        "AND table_name = 'findings' "
+                        "AND column_name = 'title'"
+                    )
+                ).scalar_one_or_none()
+        finally:
+            eng.dispose()
+
+    assert _title_max_len() == 256
+    command.downgrade(alembic_cfg, "20261215_0002")
+    assert _title_max_len() == 200
+    command.upgrade(alembic_cfg, "head")
+    assert _title_max_len() == 256
+
+    settings = Settings(
+        ENVIRONMENT="test",
+        DATABASE_URL=live_postgres_url,
+        RUNNER_AUTH_TOKEN=RUNNER_TEST_TOKEN,
+    )
+    app = create_app(settings)
+    headers = {"Authorization": f"Bearer {RUNNER_TEST_TOKEN}"}
+    commit_sha = "d" * 40
+    title_200 = "X" * 200
+    title_256 = "Y" * 256
+
+    with TestClient(app) as client:
+        run_id = client.post(
+            "/api/v1/runs",
+            json={
+                "repo_url": "https://github.com/example-org/repo",
+                "commit_sha": commit_sha,
+            },
+        ).json()["run_id"]
+        assert (
+            client.post(
+                "/api/v1/runner/claim",
+                json={"runner_id": "runner-pg-title"},
+                headers=headers,
+            ).status_code
+            == 200
+        )
+        submit = client.post(
+            f"/api/v1/runner/runs/{run_id}/results",
+            json={
+                "runner_id": "runner-pg-title",
+                "commit_sha": commit_sha,
+                "job_status": "completed",
+                "test_outcome": "failed",
+                "findings": [
+                    {
+                        "rule_id": "PG-200",
+                        "severity": "medium",
+                        "title": title_200,
+                        "message": "200-char title on PostgreSQL.",
+                        "file_path": "tests/test_pg.py",
+                    },
+                    {
+                        "rule_id": "PG-256",
+                        "severity": "high",
+                        "title": title_256,
+                        "message": "256-char title on PostgreSQL.",
+                        "file_path": "tests/test_pg.py",
+                    },
+                ],
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+            },
+            headers=headers,
+        )
+        assert submit.status_code == 201
+
+        findings_resp = client.get(f"/api/v1/runs/{run_id}/findings?include_ai=false")
+        assert findings_resp.status_code == 200
+        persisted_by_rule = {
+            item["rule_id"]: item["title"] for item in findings_resp.json()["items"]
+        }
+        assert persisted_by_rule == {"PG-200": title_200, "PG-256": title_256}
+
+    app_engine = getattr(app.state, "engine", None)
+    if app_engine is not None:
+        app_engine.dispose()
+
+
+@pytest.mark.postgres
+def test_live_postgres_workspace_fk_and_orphan_cleanup_migration_0004(
+    live_postgres_url: str,
+    clean_tables: None,
+) -> None:
+    """Verify migration 0004 cleans dangling workspace_id values and enforces PostgreSQL FK."""
+    alembic_cfg = Config(str(BACKEND_ROOT / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
+    alembic_cfg.set_main_option("sqlalchemy.url", live_postgres_url.replace("%", "%%"))
+
+    command.downgrade(alembic_cfg, "20261215_0003")
+
+    user_id = uuid4()
+    valid_ws_id = uuid4()
+    orphan_ws_id = uuid4()
+    valid_run_id = uuid4()
+    orphan_run_id = uuid4()
+
+    eng = create_engine(live_postgres_url)
+    try:
+        with Session(eng) as session:
+            session.add(
+                User(
+                    id=user_id,
+                    email="pg-ws-owner@example.com",
+                    display_name="PG Workspace Owner",
+                )
+            )
+            session.flush()
+            session.add(
+                Workspace(
+                    id=valid_ws_id,
+                    owner_user_id=user_id,
+                    name="Valid PG Workspace",
+                    slug=f"pg-ws-{valid_ws_id}",
+                )
+            )
+            session.flush()
+            session.add(
+                VerificationRun(
+                    id=valid_run_id,
+                    workspace_id=valid_ws_id,
+                    owner_user_id=user_id,
+                    repo_url="https://github.com/example-org/repo",
+                    commit_sha="a" * 40,
+                    request_fingerprint="1" * 64,
+                )
+            )
+            session.add(
+                VerificationRun(
+                    id=orphan_run_id,
+                    workspace_id=orphan_ws_id,
+                    owner_user_id=user_id,
+                    repo_url="https://github.com/example-org/repo",
+                    commit_sha="b" * 40,
+                    request_fingerprint="2" * 64,
+                )
+            )
+            session.commit()
+
+        command.upgrade(alembic_cfg, "head")
+
+        with Session(eng) as session:
+            valid_run = session.get(VerificationRun, valid_run_id)
+            orphan_run = session.get(VerificationRun, orphan_run_id)
+            assert valid_run is not None
+            assert valid_run.workspace_id == valid_ws_id
+            assert valid_run.owner_user_id == user_id
+            assert orphan_run is not None
+            assert orphan_run.workspace_id is None
+            assert orphan_run.owner_user_id == user_id
+
+            session.add(
+                VerificationRun(
+                    id=uuid4(),
+                    workspace_id=uuid4(),
+                    owner_user_id=user_id,
+                    repo_url="https://github.com/example-org/repo",
+                    commit_sha="c" * 40,
+                    request_fingerprint="3" * 64,
+                )
+            )
+            with pytest.raises(IntegrityError):
+                session.commit()
+            session.rollback()
+    finally:
+        eng.dispose()

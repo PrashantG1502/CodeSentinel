@@ -11,6 +11,7 @@ from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _RUNNER_ID_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
+_DOCKER_IMAGE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,254}$")
 
 
 class RunnerConfigurationError(RuntimeError):
@@ -99,6 +100,16 @@ class RunnerSettings(BaseSettings):
         validation_alias="MAX_LOG_BYTES",
     )
     log_level: str = Field(default="INFO", validation_alias="LOG_LEVEL")
+
+    @field_validator("python_image", "node_image", "go_image")
+    @classmethod
+    def validate_docker_image(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not _DOCKER_IMAGE_RE.match(cleaned):
+            raise ValueError(
+                "Container image reference contains invalid or unsafe characters"
+            )
+        return cleaned
 
     @field_validator("runner_id")
     @classmethod

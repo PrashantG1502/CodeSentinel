@@ -113,6 +113,8 @@ def test_worker_completed_with_failed_tests_and_idempotent_retry(
                     ).isoformat(),
                 },
             )
+        if path == f"/api/v1/runner/runs/{run_id}/source-auth":
+            return httpx.Response(200, json={"authenticated": False})
         if path == f"/api/v1/runner/runs/{run_id}/results":
             submit_attempts += 1
             body = json.loads(request.content.decode("utf-8"))
@@ -206,6 +208,8 @@ def test_worker_execution_timeout_kills_container_and_cleans_up(
                     "cancel_requested": False,
                 },
             )
+        if path.endswith("/source-auth"):
+            return httpx.Response(200, json={"authenticated": False})
         if path.endswith("/results"):
             body = json.loads(request.content.decode("utf-8"))
             submitted.append(body)
@@ -294,6 +298,8 @@ def test_worker_heartbeat_cancellation_and_failure_cleanup(tmp_path: Path) -> No
                     "cancel_requested": True,
                 },
             )
+        if path.endswith("/source-auth"):
+            return httpx.Response(200, json={"authenticated": False})
         if path.endswith("/results"):
             submitted.append(json.loads(request.content.decode("utf-8")))
             return httpx.Response(409, json={"error": {"message": "cancelled"}})
@@ -329,6 +335,8 @@ def test_worker_malicious_check_and_sandbox_unavailable_cleanup(tmp_path: Path) 
                         "cancel_requested": False,
                     },
                 )
+            if path.endswith("/source-auth"):
+                return httpx.Response(200, json={"authenticated": False})
             if path.endswith("/results"):
                 body = json.loads(request.content.decode("utf-8"))
                 submitted.append(body)
@@ -406,6 +414,8 @@ def test_worker_clone_failure_submits_error_and_cleans_up(tmp_path: Path) -> Non
                     "cancel_requested": False,
                 },
             )
+        if path.endswith("/source-auth"):
+            return httpx.Response(200, json={"authenticated": False})
         if path.endswith("/results"):
             body = json.loads(request.content.decode("utf-8"))
             submitted.append(body)
@@ -469,6 +479,8 @@ def test_worker_mid_run_heartbeat_409_aborts_and_skips_submission(
                 409,
                 json={"error": {"code": "LEASE_EXPIRED", "message": "Lease expired."}},
             )
+        if path.endswith("/source-auth"):
+            return httpx.Response(200, json={"authenticated": False})
         if path.endswith("/results"):
             submitted.append(json.loads(request.content.decode("utf-8")))
             return httpx.Response(409, json={"error": {"message": "conflict"}})
