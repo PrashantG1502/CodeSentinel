@@ -769,6 +769,163 @@ def test_github_unauthorized_private_repo_denied_and_revoked_tokens_handled(
         assert "github_pat_11ABCDEFGH_0123456789" not in scrubbed
 
 
+def test_github_disconnect_cors_preflight_allows_delete(app, client: TestClient) -> None:
+    """CORS preflight for DELETE /api/v1/github/connection permits configured origin and DELETE."""
+    origin = app.state.settings.cors_origins_list[0]
+    resp = client.options(
+        "/api/v1/github/connection",
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "DELETE",
+            "Access-Control-Request-Headers": "Authorization, Content-Type",
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.headers.get("access-control-allow-origin") == origin
+    allowed_methods = {
+        method.strip().upper()
+        for method in resp.headers.get("access-control-allow-methods", "").split(",")
+        if method.strip()
+    }
+    assert "DELETE" in allowed_methods
+
+
+def test_github_run_resolves_omitted_sha_pins_across_claim_and_handles_idempotency_and_missing_commit(
+    app_factory,
+    db_engine,
+    runner_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When commit_sha is omitted, POST /api/v1/github/runs resolves and pins branch head SHA."""
+    app = app_factory(
+        auth_required=True,
+        github_client_id="gh-client-123",
+        github_client_secret="gh-secret-xyz",
+    )
+    user_id = uuid4()
+    with Session(db_engine) as session:
+        user = User(id=user_id, email="pinner@example.com", display_name="Pinner")
+        session.add(user)
+        session.flush()
+        github_service.upsert_github_connection(
+            session,
+            user=user,
+            github_user_id="888",
+            github_login="pinner-gh",
+            scopes="read:user repo",
+            access_token="gho_pinningTestToken123456",
+            token_type="bearer",
+            settings=app.state.settings,
+        )
+
+    token = create_access_token(
+        secret=JWT_TEST_SECRET,
+        user_id=user_id,
+        email="pinner@example.com",
+        display_name="Pinner",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    branch_head = SHA_FEATURE
+
+    def _gh_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/repos/octo-org/pinned-repo":
+            return httpx.Response(
+                200,
+                json={
+                    "id": 2001,
+                    "name": "pinned-repo",
+                    "full_name": "octo-org/pinned-repo",
+                    "private": True,
+                    "default_branch": "main",
+                    "html_url": "https://github.com/octo-org/pinned-repo",
+                    "clone_url": "https://github.com/octo-org/pinned-repo.git",
+                    "owner": {"login": "octo-org"},
+                    "permissions": {"pull": True, "push": False, "admin": False},
+                },
+            )
+        if request.url.raw_path == b"/repos/octo-org/pinned-repo/commits/feat%2Fpin":
+            return httpx.Response(200, json={"sha": branch_head})
+        if path == f"/repos/octo-org/pinned-repo/commits/{'f' * 40}":
+            return httpx.Response(404, json={"message": "No commit found for SHA"})
+        return httpx.Response(404, json={"message": f"Unhandled path {path}"})
+
+    _install_mock_github_clients(monkeypatch, _gh_handler)
+
+    with TestClient(app) as client:
+        # 1. Omitted commit_sha resolves branch head before persistence & runner claim.
+        create_resp = client.post(
+            "/api/v1/github/runs",
+            json={
+                "owner": "octo-org",
+                "repo": "pinned-repo",
+                "branch": "feat/pin",
+                "idempotency_key": "gh-pin-key-1",
+            },
+            headers=headers,
+        )
+        assert create_resp.status_code == 201
+        created = create_resp.json()
+        assert created["commit_sha"] == SHA_FEATURE
+        run_id = created["run_id"]
+
+        # 2. Idempotent replay while branch head is unchanged returns 200 with same pinned SHA.
+        replay_resp = client.post(
+            "/api/v1/github/runs",
+            json={
+                "owner": "octo-org",
+                "repo": "pinned-repo",
+                "branch": "feat/pin",
+                "idempotency_key": "gh-pin-key-1",
+            },
+            headers=headers,
+        )
+        assert replay_resp.status_code == 200
+        assert replay_resp.json()["run_id"] == run_id
+        assert replay_resp.json()["commit_sha"] == SHA_FEATURE
+
+        # 3. Even if the branch moves on GitHub, replaying the key cannot mutate the pinned SHA.
+        branch_head = SHA_MAIN
+        moved_replay = client.post(
+            "/api/v1/github/runs",
+            json={
+                "owner": "octo-org",
+                "repo": "pinned-repo",
+                "branch": "feat/pin",
+                "idempotency_key": "gh-pin-key-1",
+            },
+            headers=headers,
+        )
+        assert moved_replay.status_code == 409
+        assert moved_replay.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+
+        # 4. Runner claim receives the original pinned SHA_FEATURE, not the moved branch head.
+        claim_resp = client.post(
+            "/api/v1/runner/claim",
+            json={"runner_id": "runner-pin-1", "capabilities": ["pytest"]},
+            headers=runner_headers,
+        )
+        assert claim_resp.status_code == 200
+        assert claim_resp.json()["claimed"] is True
+        assert claim_resp.json()["run"]["run_id"] == run_id
+        assert claim_resp.json()["run"]["commit_sha"] == SHA_FEATURE
+        assert claim_resp.json()["run"]["branch"] == "feat/pin"
+
+        # 5. Unavailable commit SHA fails safely with 404 and does not create a run.
+        missing_resp = client.post(
+            "/api/v1/github/runs",
+            json={
+                "owner": "octo-org",
+                "repo": "pinned-repo",
+                "branch": "feat/pin",
+                "commit_sha": "f" * 40,
+            },
+            headers=headers,
+        )
+        assert missing_resp.status_code == 404
+
+
 @pytest.mark.postgres
 def test_live_postgres_github_connections_migration_0005(
     live_postgres_url: str, clean_tables: None
