@@ -1,1 +1,0 @@
-cd d:\Projects\CodeSentinel2.0\frontend

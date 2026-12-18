@@ -5,15 +5,32 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from urllib.parse import urlsplit, urlunsplit
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal, Optional
-from urllib.parse import urlsplit, urlunsplit
+from typing import Any, TYPE_CHECKING, Literal, Optional, Union
 
 from codesentinel_contracts.limits import MAX_LOG_EXCERPT_LENGTH
 from dotenv import dotenv_values
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+if TYPE_CHECKING:
+    from failure_analysis.config import GeminiConfig
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
+
+def resolve_root_env_file() -> Path:
+    """Resolve the repository root `.env` file regardless of working directory."""
+    repo_candidate = _PROJECT_ROOT / ".env"
+    if _PROJECT_ROOT.is_dir():
+        return repo_candidate
+    for parent in (Path.cwd(), *Path.cwd().parents):
+        candidate = parent / ".env"
+        if candidate.is_file():
+            return candidate
+    return repo_candidate
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 REPO_ROOT = BACKEND_DIR.parent
@@ -94,7 +111,7 @@ def _validate_github_encryption_secret(settings: Settings) -> tuple[Optional[str
                 "GITHUB_TOKEN_ENCRYPTION_KEY is required in production (at least 32 characters); "
                 "silent fallback to JWT_SECRET/SESSION_SECRET is disabled in production."
             ),
-        }
+    }
 
     if signing and not _is_placeholder_secret(signing) and len(signing) >= 16:
         return signing, {
@@ -227,6 +244,27 @@ class Settings(BaseSettings):
         validation_alias="CORS_ORIGINS",
     )
 
+    gemini_api_key: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias="GEMINI_API_KEY",
+    )
+    gemini_model: str = Field(
+        default="",
+        validation_alias="GEMINI_MODEL",
+    )
+    gemini_timeout_seconds: Union[str, int, float] = Field(
+        default="",
+        validation_alias="GEMINI_TIMEOUT_SECONDS",
+    )
+    gemini_max_output_tokens: Union[str, int] = Field(
+        default="",
+        validation_alias="GEMINI_MAX_OUTPUT_TOKENS",
+    )
+    gemini_api_base_url: str = Field(
+        default="",
+        validation_alias="GEMINI_API_BASE_URL",
+    )
+
     jwt_secret: SecretStr = Field(
         default=SecretStr(""),
         validation_alias="JWT_SECRET",
@@ -335,6 +373,22 @@ class Settings(BaseSettings):
     def get_normalized_database_url(self) -> str:
         """Return the validated SQLAlchemy PostgreSQL connection URL."""
         return normalize_postgres_url(self.database_url.get_secret_value())
+
+    def gemini_environ(self) -> dict[str, str]:
+        """Return Gemini environment variables resolved by Settings without mutating os.environ."""
+        return {
+            "GEMINI_API_KEY": self.gemini_api_key.get_secret_value(),
+            "GEMINI_MODEL": self.gemini_model,
+            "GEMINI_TIMEOUT_SECONDS": str(self.gemini_timeout_seconds),
+            "GEMINI_MAX_OUTPUT_TOKENS": str(self.gemini_max_output_tokens),
+            "GEMINI_API_BASE_URL": self.gemini_api_base_url,
+        }
+
+    def get_gemini_config(self) -> GeminiConfig:
+        """Build a validated GeminiConfig from loaded application settings."""
+        from failure_analysis.config import GeminiConfig
+
+        return GeminiConfig.from_env(self.gemini_environ())
 
     @property
     def cors_origins_list(self) -> list[str]:

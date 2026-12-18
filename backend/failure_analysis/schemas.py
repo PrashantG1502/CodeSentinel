@@ -38,8 +38,10 @@ def validate_relative_patch_path(raw_path: str, *, allow_dev_null: bool = False)
     if not isinstance(raw_path, str):
         raise ValueError("Patch target path must be a string.")
     cleaned = raw_path.strip()
-    if not cleaned or "\x00" in cleaned:
-        raise ValueError("Patch target path must be a non-empty string without null bytes.")
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ('"', "'"):
+        cleaned = cleaned[1:-1].strip()
+    if not cleaned or "\x00" in cleaned or '"' in cleaned or "'" in cleaned:
+        raise ValueError("Patch target path must be a non-empty string without quotes or null bytes.")
     if allow_dev_null and cleaned == "/dev/null":
         return cleaned
     if (
@@ -54,6 +56,11 @@ def validate_relative_patch_path(raw_path: str, *, allow_dev_null: bool = False)
     parts = [segment for segment in normalized.split("/") if segment and segment != "."]
     if not parts or any(segment == ".." for segment in parts):
         raise ValueError(f"Patch target path must not traverse parent directories: '{cleaned}'.")
+    if any(
+        segment == ".git" or segment == ".env" or segment.startswith(".env.")
+        for segment in parts
+    ):
+        raise ValueError(f"Patch target path must not target sensitive files: '{cleaned}'.")
     return "/".join(parts)
 
 
@@ -107,6 +114,8 @@ class FailureAnalysisRequest:
                     raise RequestValidationError(
                         f"Field '{opt_field}' must be a string or null."
                     )
+                if opt_field == "run_id" and "\x00" in value:
+                    raise RequestValidationError("Field 'run_id' must not contain null bytes.")
                 object.__setattr__(self, opt_field, value.strip() or None)
 
         if self.exit_code is not None and (
@@ -130,6 +139,23 @@ class FailureAnalysisRequest:
         """Validate and construct a request from a JSON-compatible mapping."""
         if not isinstance(payload, Mapping):
             raise RequestValidationError("Request payload must be a JSON object.")
+
+        allowed_keys = {
+            "test_name",
+            "failure_message",
+            "logs",
+            "code_snippet",
+            "code_diff",
+            "file_path",
+            "language",
+            "exit_code",
+            "run_id",
+        }
+        unknown_keys = set(payload.keys()) - allowed_keys
+        if unknown_keys:
+            raise RequestValidationError(
+                f"Unexpected fields in request payload: {', '.join(sorted(unknown_keys))}"
+            )
 
         raw_test_name = payload.get("test_name")
         if not isinstance(raw_test_name, str):
@@ -175,6 +201,24 @@ class SuggestedFix:
     target_files: list[str] = field(default_factory=list)
     requires_retest: bool = True
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "requires_retest", True)
+
+    def to_proposed_fix(self) -> dict[str, Any]:
+        """
+        Transform SuggestedFix to frontend-compatible ProposedFix.
+
+        Frontend contract (from frontend/src/domain/verification.ts):
+        - summary?: string
+        - diffText: string
+        - affectedFiles: string[]
+        """
+        return {
+            "summary": self.explanation,
+            "diffText": self.patch_diff or "",
+            "affectedFiles": list(self.target_files),
+        }
+
 
 @dataclass(frozen=True)
 class AnalysisError:
@@ -215,3 +259,40 @@ class FailureAnalysisResponse:
     def to_dict(self) -> dict[str, Any]:
         """Serialize response to a JSON-compatible dictionary."""
         return asdict(self)
+
+    def to_ai_explanation(self) -> dict[str, Any]:
+        """
+        Transform FailureAnalysisResponse to frontend-compatible AiExplanation.
+
+        Frontend contract (from frontend/src/domain/verification.ts):
+        - summary: string
+        - rootCause?: string
+        - riskNotes?: string
+        - generatedAt?: string (ISO 8601)
+        """
+        from datetime import datetime, timezone
+
+        explanation: dict[str, Any] = {
+            "summary": self.summary,
+        }
+        if self.likely_cause:
+            explanation["rootCause"] = self.likely_cause
+        if self.limitations:
+            # Combine limitations into risk notes; frontend expects a single string
+            explanation["riskNotes"] = "; ".join(self.limitations)
+        # Add generation timestamp in ISO 8601 format
+        explanation["generatedAt"] = datetime.now(timezone.utc).isoformat()
+        return explanation
+
+    def to_proposed_fix(self) -> dict[str, Any] | None:
+        """
+        Transform FailureAnalysisResponse to frontend-compatible ProposedFix.
+
+        Frontend contract (from frontend/src/domain/verification.ts):
+        - summary?: string
+        - diffText: string
+        - affectedFiles: string[]
+        """
+        if self.suggested_fix is None:
+            return None
+        return self.suggested_fix.to_proposed_fix()

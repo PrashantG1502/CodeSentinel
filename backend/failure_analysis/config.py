@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import urllib.parse
 from dataclasses import dataclass, field
@@ -10,6 +11,7 @@ from typing import Mapping
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_TIMEOUT_SECONDS = 20.0
+MAX_TIMEOUT_SECONDS = 120.0
 DEFAULT_MAX_OUTPUT_TOKENS = 2048
 MAX_ALLOWED_OUTPUT_TOKENS = 8192
 
@@ -41,7 +43,9 @@ def _parse_timeout(raw: str | None, default: float = DEFAULT_TIMEOUT_SECONDS) ->
         parsed = float(raw)
     except ValueError:
         return default
-    return parsed if parsed > 0 else default
+    if math.isfinite(parsed) and 0 < parsed <= MAX_TIMEOUT_SECONDS:
+        return parsed
+    return default
 
 
 def _parse_max_output_tokens(
@@ -93,6 +97,22 @@ def validate_base_url(base_url: str) -> str:
     )
 
 
+def _resolve_default_environ() -> Mapping[str, str]:
+    """Read Gemini config via shared Pydantic Settings (root `.env` + `os.environ`).
+
+    Falls back to `os.environ` when `app.core.config` is unavailable so
+    `failure_analysis` retains zero required third-party runtime dependencies.
+    """
+    try:
+        from app.core.config import Settings
+    except ImportError:
+        try:
+            from backend.app.core.config import Settings
+        except ImportError:
+            return os.environ
+    return Settings().gemini_environ()
+
+
 @dataclass(frozen=True)
 class GeminiConfig:
     """Server-side configuration for calling the Gemini API.
@@ -119,9 +139,12 @@ class GeminiConfig:
         if (
             isinstance(self.timeout_seconds, bool)
             or not isinstance(self.timeout_seconds, (int, float))
-            or self.timeout_seconds <= 0
+            or not math.isfinite(self.timeout_seconds)
+            or not (0 < self.timeout_seconds <= MAX_TIMEOUT_SECONDS)
         ):
-            raise ValueError("Gemini timeout_seconds must be a positive number.")
+            raise ValueError(
+                f"Gemini timeout_seconds must be a finite number in (0, {MAX_TIMEOUT_SECONDS}]."
+            )
 
         if (
             isinstance(self.max_output_tokens, bool)
@@ -135,7 +158,7 @@ class GeminiConfig:
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> GeminiConfig:
         """Build configuration from `GEMINI_API_KEY` and `GEMINI_MODEL` env vars."""
-        env = os.environ if environ is None else environ
+        env = _resolve_default_environ() if environ is None else environ
 
         raw_key = env.get("GEMINI_API_KEY")
         api_key = None if _is_placeholder_or_empty(raw_key) else raw_key.strip()

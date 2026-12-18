@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import socket
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -167,6 +169,15 @@ class GeminiClient:
         except (TimeoutError, socket.timeout):
             raise GeminiTimeoutError(
                 f"Gemini API request timed out after {self._config.timeout_seconds}s."
+            ) from None
+        except http.client.HTTPException as exc:
+            raise GeminiProviderError(
+                f"Gemini HTTP stream error: {_scrub(str(exc) or type(exc).__name__, api_key)}",
+                retryable=True,
+            ) from None
+        except (ssl.SSLError, OSError) as exc:
+            raise GeminiNetworkError(
+                f"Network/socket error reading Gemini response: {_scrub(str(exc) or type(exc).__name__, api_key)}"
             ) from None
 
         return self._extract_candidate_text(raw_response, api_key)
