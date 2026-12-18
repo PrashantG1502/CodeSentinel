@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.errors import ConflictError
 from app.core.security import decrypt_provider_token
-from app.db.models import GitHubConnection, RunResult, VerificationRun, utc_now
+from app.db.models import CandidatePatch, GitHubConnection, RunResult, VerificationRun, utc_now
 from app.schemas import RunnerSourceAuthResponse
 from app.services import findings_service, github_service
 from app.services.runs_service import compute_payload_digest, get_run_or_404
@@ -129,6 +129,20 @@ def claim_next_run(
     db.commit()
     db.refresh(run)
 
+    candidate_patch = db.execute(
+        select(CandidatePatch).where(CandidatePatch.candidate_run_id == run.id)
+    ).scalar_one_or_none()
+    verified_patch_diff: Optional[str] = None
+    if candidate_patch is not None:
+        from app.services.patch_service import compute_diff_digest
+
+        if (
+            candidate_patch.status == "verifying"
+            and candidate_patch.baseline_commit_sha == run.commit_sha
+            and compute_diff_digest(candidate_patch.unified_diff) == candidate_patch.diff_digest
+        ):
+            verified_patch_diff = candidate_patch.unified_diff
+
     return RunnerClaimResponse(
         claimed=True,
         run=ClaimedRunPayload(
@@ -140,6 +154,7 @@ def claim_next_run(
             timeout_seconds=run.timeout_seconds,
             claimed_at=run.claimed_at or now,
             lease_expires_at=run.lease_expires_at or lease_expires_at,
+            candidate_patch_diff=verified_patch_diff,
         ),
     )
 

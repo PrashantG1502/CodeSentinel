@@ -402,4 +402,179 @@ describe("Stitch redesigned routes (Sign-In, Patch Review, Impact View)", () => 
     expect(screen.getByText("42/100 · medium (high confidence)")).toBeInTheDocument();
     expect(screen.getByText(/Heuristic estimate — not a confirmed defect/i)).toBeInTheDocument();
   });
+
+  it("supports proposing, human-approving, and verifying a candidate patch with comparison", async () => {
+    const user = userEvent.setup();
+    const PATCH_ID = "990e8400-e29b-41d4-a716-446655440009";
+    const DIGEST = "a".repeat(64);
+    let patchStatus: "proposed" | "approved" | "verifying" | "verified" = "proposed";
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/health")) {
+        return new Response(JSON.stringify({ status: "ok", database: "ok" }), { status: 200 });
+      }
+      if (url.endsWith("/api/v1/auth/providers")) {
+        return new Response(
+          JSON.stringify({
+            auth_required: false,
+            session_authenticated: true,
+            providers: { google: false, github: false },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/api/v1/runs?")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                run_id: RUN_ID,
+                repo_url: "https://github.com/acme/sample",
+                commit_sha: SHA,
+                branch: "main",
+                job_status: "completed",
+                test_outcome: "failed",
+                created_at: "2026-12-18T10:00:00Z",
+              },
+            ],
+            total: 1,
+            limit: 20,
+            offset: 0,
+            has_more: false,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith(`/api/v1/runs/${RUN_ID}/findings`)) {
+        return new Response(JSON.stringify({ run_id: RUN_ID, items: [], total: 0 }), { status: 200 });
+      }
+      if (url.endsWith(`/api/v1/runs/${RUN_ID}/patches`) && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify({ run_id: RUN_ID, items: [], total: 0 }), { status: 200 });
+      }
+      if (url.endsWith(`/api/v1/runs/${RUN_ID}/patches`) && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            patch_id: PATCH_ID,
+            baseline_run_id: RUN_ID,
+            finding_id: null,
+            baseline_commit_sha: SHA,
+            title: "Fix unused import",
+            unified_diff: "--- a/app.py\n+++ b/app.py\n@@ -1 +0,0 @@\n-import os",
+            diff_digest: DIGEST,
+            status: patchStatus,
+            decision_note: null,
+            decided_by_user_id: null,
+            decided_at: null,
+            candidate_run_id: null,
+            created_at: "2026-12-18T10:01:00Z",
+            updated_at: "2026-12-18T10:01:00Z",
+          }),
+          { status: 201 }
+        );
+      }
+      if (url.endsWith(`/api/v1/patches/${PATCH_ID}/decision`) && init?.method === "POST") {
+        patchStatus = "approved";
+        return new Response(
+          JSON.stringify({
+            patch_id: PATCH_ID,
+            baseline_run_id: RUN_ID,
+            finding_id: null,
+            baseline_commit_sha: SHA,
+            title: "Fix unused import",
+            unified_diff: "--- a/app.py\n+++ b/app.py\n@@ -1 +0,0 @@\n-import os",
+            diff_digest: DIGEST,
+            status: "approved",
+            decision_note: "Looks safe",
+            decided_by_user_id: null,
+            decided_at: "2026-12-18T10:02:00Z",
+            candidate_run_id: null,
+            created_at: "2026-12-18T10:01:00Z",
+            updated_at: "2026-12-18T10:02:00Z",
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith(`/api/v1/patches/${PATCH_ID}/verify`) && init?.method === "POST") {
+        patchStatus = "verified";
+        return new Response(
+          JSON.stringify({
+            patch_id: PATCH_ID,
+            baseline_run_id: RUN_ID,
+            finding_id: null,
+            baseline_commit_sha: SHA,
+            title: "Fix unused import",
+            unified_diff: "--- a/app.py\n+++ b/app.py\n@@ -1 +0,0 @@\n-import os",
+            diff_digest: DIGEST,
+            status: "verifying",
+            decision_note: "Looks safe",
+            decided_by_user_id: null,
+            decided_at: "2026-12-18T10:02:00Z",
+            candidate_run_id: RUN_ID,
+            created_at: "2026-12-18T10:01:00Z",
+            updated_at: "2026-12-18T10:03:00Z",
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith(`/api/v1/patches/${PATCH_ID}/comparison`)) {
+        return new Response(
+          JSON.stringify({
+            patch: {
+              patch_id: PATCH_ID,
+              baseline_run_id: RUN_ID,
+              finding_id: null,
+              baseline_commit_sha: SHA,
+              title: "Fix unused import",
+              unified_diff: "--- a/app.py\n+++ b/app.py\n@@ -1 +0,0 @@\n-import os",
+              diff_digest: DIGEST,
+              status: patchStatus,
+              decision_note: "Looks safe",
+              decided_by_user_id: null,
+              decided_at: "2026-12-18T10:02:00Z",
+              candidate_run_id: patchStatus === "verified" ? RUN_ID : null,
+              created_at: "2026-12-18T10:01:00Z",
+              updated_at: "2026-12-18T10:03:00Z",
+            },
+            overall_verdict: patchStatus === "verified" ? "fixed" : "unverified",
+            baseline_job_status: "completed",
+            baseline_test_outcome: "failed",
+            candidate_job_status: patchStatus === "verified" ? "completed" : null,
+            candidate_test_outcome: patchStatus === "verified" ? "passed" : null,
+            check_deltas: [],
+            finding_deltas: [],
+            summary:
+              patchStatus === "verified"
+                ? "Candidate verification finished (passed): verdict=fixed."
+                : "Candidate verification has not been queued yet.",
+            limitations: [],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/patch-review"]}>
+        <Routes>
+          <Route path="*" element={<AppRoutes />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await user.type(await screen.findByLabelText("Candidate patch title"), "Fix unused import");
+    await user.type(screen.getByLabelText("Candidate unified diff"), "--- a/app.py\n+++ b/app.py\n@@ -1 +0,0 @@\n-import os");
+    await user.click(screen.getByRole("button", { name: "Propose Candidate Patch" }));
+
+    expect(await screen.findByText("Fix unused import")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Verify Candidate in Sandbox" })).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: "Approve Patch" }));
+    const verifyBtn = await screen.findByRole("button", { name: "Verify Candidate in Sandbox" });
+    expect(verifyBtn).toBeEnabled();
+
+    await user.click(verifyBtn);
+    expect(await screen.findByText("Verdict: fixed")).toBeInTheDocument();
+  });
 });

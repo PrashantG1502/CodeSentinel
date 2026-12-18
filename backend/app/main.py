@@ -16,6 +16,7 @@ from app.api.health import router as health_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.findings import router as findings_router
 from app.api.v1.github import router as github_router
+from app.api.v1.patches import router as patches_router
 from app.api.v1.runner import router as runner_router
 from app.api.v1.runs import router as runs_router
 from app.api.v1.security import router as security_router
@@ -118,6 +119,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     app.include_router(github_router)
     app.include_router(runs_router)
     app.include_router(findings_router)
+    app.include_router(patches_router)
     app.include_router(runner_router)
     app.include_router(security_router)
 

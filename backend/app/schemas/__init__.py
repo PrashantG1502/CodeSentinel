@@ -403,3 +403,94 @@ class SecurityScanDetailResponse(StrictContractModel):
     posture: SecurityPostureSummary
     created_at: datetime
     completed_at: Optional[datetime] = None
+
+
+PatchStatus = Literal[
+    "proposed",
+    "approved",
+    "rejected",
+    "verifying",
+    "verified",
+    "verification_failed",
+    "blocked",
+]
+PatchComparisonVerdict = Literal["fixed", "regressed", "unchanged", "unverified"]
+
+
+class CandidatePatchCreateRequest(StrictContractModel):
+    """Propose a candidate unified-diff patch linked to a baseline verification run."""
+
+    title: TitleStr
+    unified_diff: str = Field(min_length=1, max_length=200_000)
+    finding_id: Optional[UUID] = None
+
+
+class CandidatePatchDecisionRequest(StrictContractModel):
+    """Human review decision bound to the exact reviewed diff digest."""
+
+    decision: Literal["approve", "reject"]
+    diff_digest: str = Field(min_length=64, max_length=64)
+    decision_note: Optional[str] = Field(default=None, max_length=1000)
+
+
+class CandidatePatchResponse(StrictContractModel):
+    """Persisted candidate patch record."""
+
+    patch_id: UUID
+    baseline_run_id: UUID
+    finding_id: Optional[UUID] = None
+    baseline_commit_sha: CommitSha
+    title: TitleStr
+    unified_diff: str
+    diff_digest: str
+    status: PatchStatus
+    decision_note: Optional[str] = None
+    decided_by_user_id: Optional[UUID] = None
+    decided_at: Optional[datetime] = None
+    candidate_run_id: Optional[UUID] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class CandidatePatchListResponse(StrictContractModel):
+    """List of candidate patches for a baseline run."""
+
+    run_id: UUID
+    items: list[CandidatePatchResponse]
+    total: int = Field(ge=0)
+
+
+class PatchCheckDelta(StrictContractModel):
+    """Baseline vs. candidate comparison for an individual verification check."""
+
+    name: str
+    baseline_outcome: str
+    candidate_outcome: Optional[str] = None
+    delta: PatchComparisonVerdict
+
+
+class PatchFindingDelta(StrictContractModel):
+    """Baseline vs. candidate comparison for a finding identity."""
+
+    rule_id: str
+    file_path: str
+    line: Optional[int] = None
+    severity: str
+    baseline_present: bool
+    candidate_present: Optional[bool] = None
+    classification: PatchComparisonVerdict
+
+
+class PatchComparisonResponse(StrictContractModel):
+    """Structured baseline-vs-candidate verification comparison."""
+
+    patch: CandidatePatchResponse
+    overall_verdict: PatchComparisonVerdict
+    baseline_job_status: JobStatus
+    baseline_test_outcome: TestOutcome
+    candidate_job_status: Optional[JobStatus] = None
+    candidate_test_outcome: Optional[TestOutcome] = None
+    check_deltas: list[PatchCheckDelta]
+    finding_deltas: list[PatchFindingDelta]
+    summary: str
+    limitations: list[str] = Field(default_factory=list)

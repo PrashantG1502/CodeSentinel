@@ -384,3 +384,59 @@ class RunResult(Base):
     )
 
     run: Mapped[VerificationRun] = relationship(back_populates="result")
+
+
+class CandidatePatch(Base):
+    """Persisted candidate unified-diff patch with human approval and verification state."""
+
+    __tablename__ = "candidate_patches"
+
+    id: Mapped[UUID] = mapped_column(
+        UUID_TYPE, primary_key=True, default=uuid4
+    )
+    baseline_run_id: Mapped[UUID] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("verification_runs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    finding_id: Mapped[Optional[UUID]] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("findings.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    owner_user_id: Mapped[Optional[UUID]] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    baseline_commit_sha: Mapped[str] = mapped_column(String(40), nullable=False)
+    title: Mapped[str] = mapped_column(String(256), nullable=False)
+    unified_diff: Mapped[str] = mapped_column(Text, nullable=False)
+    diff_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="proposed")
+    decision_note: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    decided_by_user_id: Mapped[Optional[UUID]] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    decided_at: Mapped[Optional[datetime]] = mapped_column(
+        UTCDateTime(), nullable=True
+    )
+    candidate_run_id: Mapped[Optional[UUID]] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("verification_runs.id", ondelete="SET NULL"),
+        nullable=True,
+        unique=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utc_now, onupdate=utc_now
+    )

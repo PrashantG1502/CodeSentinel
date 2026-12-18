@@ -426,3 +426,79 @@ export interface SecurityScanDetailResponse {
   created_at: string;
   completed_at: string | null;
 }
+
+export type PatchStatus =
+  | "proposed"
+  | "approved"
+  | "rejected"
+  | "verifying"
+  | "verified"
+  | "verification_failed"
+  | "blocked";
+
+export type PatchComparisonVerdict = "fixed" | "regressed" | "unchanged" | "unverified";
+
+export interface CandidatePatchCreateRequest {
+  title: string;
+  unified_diff: string;
+  finding_id?: string | null;
+}
+
+export interface CandidatePatchDecisionRequest {
+  decision: "approve" | "reject";
+  diff_digest: string;
+  decision_note?: string | null;
+}
+
+export interface CandidatePatchResponse {
+  patch_id: string;
+  baseline_run_id: string;
+  finding_id: string | null;
+  baseline_commit_sha: string;
+  title: string;
+  unified_diff: string;
+  diff_digest: string;
+  status: PatchStatus;
+  decision_note: string | null;
+  decided_by_user_id: string | null;
+  decided_at: string | null;
+  candidate_run_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CandidatePatchListResponse {
+  run_id: string;
+  items: CandidatePatchResponse[];
+  total: number;
+}
+
+export interface PatchCheckDelta {
+  name: string;
+  baseline_outcome: string;
+  candidate_outcome: string | null;
+  delta: PatchComparisonVerdict;
+}
+
+export interface PatchFindingDelta {
+  rule_id: string;
+  file_path: string;
+  line: number | null;
+  severity: string;
+  baseline_present: boolean;
+  candidate_present: boolean | null;
+  classification: PatchComparisonVerdict;
+}
+
+export interface PatchComparisonResponse {
+  patch: CandidatePatchResponse;
+  overall_verdict: PatchComparisonVerdict;
+  baseline_job_status: JobStatus;
+  baseline_test_outcome: TestOutcome;
+  candidate_job_status: JobStatus | null;
+  candidate_test_outcome: TestOutcome | null;
+  check_deltas: PatchCheckDelta[];
+  finding_deltas: PatchFindingDelta[];
+  summary: string;
+  limitations: string[];
+}
