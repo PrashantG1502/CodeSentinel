@@ -279,8 +279,187 @@ def _parse_go_test(logs: str) -> list[Finding]:
     return findings
 
 
+def _parse_ruff_security(logs: str) -> list[Finding]:
+    stripped = _strip_ansi(logs)
+    if not stripped.strip():
+        return []
+    findings: list[Finding] = []
+    try:
+        parsed = json.loads(stripped)
+    except json.JSONDecodeError:
+        parsed = None
+
+    if isinstance(parsed, list):
+        for item in parsed:
+            if not isinstance(item, dict):
+                continue
+            code = str(item.get("code") or "").strip()
+            if not code:
+                continue
+            loc = item.get("location") if isinstance(item.get("location"), dict) else {}
+            msg = str(item.get("message") or code).strip()
+            finding = _make_finding(
+                rule_id=f"ruff/{code}",
+                severity=_ruff_severity(code),
+                title=f"ruff/{code}: {msg}",
+                message=msg,
+                file_path=str(item.get("filename") or ""),
+                line=_positive_int(loc.get("row")),
+                column=_positive_int(loc.get("column")),
+                category="security",
+            )
+            if finding is not None:
+                findings.append(finding)
+        return findings
+
+    for finding in _parse_ruff(stripped):
+        findings.append(
+            finding.model_copy(
+                update={
+                    "category": "security",
+                    "severity": (
+                        FindingSeverity.HIGH
+                        if finding.rule_id.upper().startswith("RUFF/S")
+                        else finding.severity
+                    ),
+                }
+            )
+        )
+    return findings
+
+
+def _map_npm_severity(raw: Any) -> FindingSeverity:
+    val = str(raw or "").strip().lower()
+    if val == "critical":
+        return FindingSeverity.CRITICAL
+    if val == "high":
+        return FindingSeverity.HIGH
+    if val == "moderate" or val == "medium":
+        return FindingSeverity.MEDIUM
+    if val == "low":
+        return FindingSeverity.LOW
+    return FindingSeverity.INFO
+
+
+def _parse_npm_audit(logs: str) -> list[Finding]:
+    stripped = _strip_ansi(logs)
+    if not stripped.strip():
+        return []
+    try:
+        parsed = json.loads(stripped)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(parsed, dict) or "error" in parsed:
+        return []
+
+    findings: list[Finding] = []
+    vulns = parsed.get("vulnerabilities")
+    if isinstance(vulns, dict):
+        for pkg_name, info in vulns.items():
+            if not isinstance(info, dict):
+                continue
+            sev = _map_npm_severity(info.get("severity"))
+            via_list = info.get("via") if isinstance(info.get("via"), list) else []
+            advisory_titles: list[str] = []
+            cwe_or_id = f"npm/{pkg_name}"
+            for via_item in via_list:
+                if isinstance(via_item, dict):
+                    if via_item.get("title"):
+                        advisory_titles.append(str(via_item["title"]))
+                    cwe = via_item.get("cwe")
+                    if isinstance(cwe, list) and cwe:
+                        cwe_or_id = str(cwe[0])
+                    elif via_item.get("source"):
+                        cwe_or_id = f"GHSA-{via_item['source']}"
+                elif isinstance(via_item, str):
+                    advisory_titles.append(via_item)
+            summary_msg = "; ".join(advisory_titles[:3]) or f"Vulnerable npm dependency '{pkg_name}'."
+            fix_avail = info.get("fixAvailable")
+            suggestion = (
+                "Run npm audit fix or upgrade to a patched version."
+                if fix_avail
+                else "Review dependency tree and upgrade or replace the vulnerable package."
+            )
+            finding = _make_finding(
+                rule_id=cwe_or_id,
+                severity=sev,
+                title=f"Vulnerable dependency: {pkg_name}",
+                message=summary_msg,
+                file_path="package-lock.json",
+                line=1,
+                category="security-sca",
+            )
+            if finding is not None:
+                findings.append(finding.model_copy(update={"suggestion": suggestion}))
+        return findings
+
+    advisories = parsed.get("advisories")
+    if isinstance(advisories, dict):
+        for adv_id, adv in advisories.items():
+            if not isinstance(adv, dict):
+                continue
+            module_name = str(adv.get("module_name") or "unknown").strip()
+            cves = adv.get("cves") if isinstance(adv.get("cves"), list) else []
+            rule_id = str(cves[0]) if cves else f"npm-adv/{adv_id}"
+            title = str(adv.get("title") or f"Advisory {adv_id}").strip()
+            finding = _make_finding(
+                rule_id=rule_id,
+                severity=_map_npm_severity(adv.get("severity")),
+                title=f"{module_name}: {title}",
+                message=str(adv.get("overview") or title).strip(),
+                file_path="package-lock.json",
+                line=1,
+                category="security-sca",
+            )
+            if finding is not None:
+                findings.append(finding)
+    return findings
+
+
+def _parse_secret_scan(logs: str) -> list[Finding]:
+    stripped = _strip_ansi(logs)
+    if not stripped.strip():
+        return []
+    try:
+        parsed = json.loads(stripped)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("findings"), list):
+        return []
+
+    findings: list[Finding] = []
+    for item in parsed["findings"]:
+        if not isinstance(item, dict):
+            continue
+        rule_id = str(item.get("rule_id") or "CS-SEC-SECRET").strip()
+        title = str(item.get("title") or "Potential hardcoded credential").strip()
+        snippet = str(item.get("snippet") or "[REDACTED]").strip()
+        finding = _make_finding(
+            rule_id=rule_id,
+            severity=FindingSeverity.CRITICAL,
+            title=title,
+            message=f"{title} detected; matched secret material was redacted.",
+            file_path=str(item.get("file_path") or ""),
+            line=_positive_int(item.get("line")),
+            category="secret",
+        )
+        if finding is not None:
+            findings.append(
+                finding.model_copy(
+                    update={
+                        "snippet": _truncate(snippet, 200),
+                        "suggestion": "Remove the hardcoded secret from source control, rotate the credential immediately, and load it from environment/secret storage.",
+                    }
+                )
+            )
+    return findings
+
+
 _PARSERS = {
     "ruff": _parse_ruff,
+    "ruff_security": _parse_ruff_security,
+    "npm_audit": _parse_npm_audit,
+    "secret_scan": _parse_secret_scan,
     "pytest": _parse_pytest,
     "tsc": _parse_tsc,
     "go_test": _parse_go_test,

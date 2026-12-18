@@ -30,9 +30,10 @@ from app.schemas import (
     FindingStatus,
     RunAiAnalysisResponse,
     RunFindingsListResponse,
+    RunImpactResponse,
     RunListResponse,
 )
-from app.services import findings_service, runs_service
+from app.services import findings_service, impact_service, runs_service
 
 router = APIRouter(
     prefix="/api/v1/runs",
@@ -172,6 +173,24 @@ def get_run_ai_analysis_endpoint(
         run_id=run_id,
         principal=principal,
         auth_required=settings.effective_auth_required,
+    )
+
+
+@router.get("/{run_id}/impact", response_model=RunImpactResponse)
+def get_run_impact_endpoint(
+    run_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
+    principal: Annotated[
+        Optional[AuthenticatedPrincipal], Depends(get_optional_principal)
+    ],
+) -> RunImpactResponse:
+    """Retrieve repository-derived file impact graph and explainable risk score."""
+    return impact_service.get_run_impact(
+        db,
+        run_id=run_id,
+        principal=principal,
+        settings=settings,
     )
 
 

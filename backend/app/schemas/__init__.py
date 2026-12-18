@@ -10,7 +10,9 @@ from uuid import UUID
 from codesentinel_ai import VerifiedFact
 from codesentinel_contracts import (
     FindingSeverity,
+    JobStatus,
     RunStatusResponse,
+    TestOutcome,
 )
 from codesentinel_contracts.limits import DEFAULT_TIMEOUT_SECONDS, MAX_CHECKS_REQUESTED
 from codesentinel_contracts.validators import (
@@ -253,3 +255,151 @@ class RunnerSourceAuthResponse(StrictContractModel):
     provider: Optional[str] = None
     username: Optional[str] = None
     access_token: Optional[str] = None
+
+
+class ImpactDependencyEdge(StrictContractModel):
+    """Explicit file-level dependency or test-association edge derived from source or naming."""
+
+    source: str
+    target: str
+    relationship_type: Literal[
+        "direct_import",
+        "direct_test_import",
+        "inferred_test_naming",
+    ]
+    confidence: Literal["high", "medium", "low"]
+    evidence: str
+    line: Optional[int] = Field(default=None, ge=1)
+
+
+class RiskFactor(StrictContractModel):
+    """Deterministic component of the explainable change-risk score."""
+
+    key: str
+    label: str
+    points: int = Field(ge=0)
+    max_points: int = Field(ge=1)
+    status: Literal["observed", "missing"]
+    evidence: str
+
+
+class RunRiskAssessment(StrictContractModel):
+    """Explainable, reproducible heuristic change-risk assessment."""
+
+    score: int = Field(ge=0, le=100)
+    level: Literal["low", "medium", "high", "critical"]
+    confidence: Literal["high", "medium", "low"]
+    is_estimate: bool = True
+    explanation: str
+    factors: list[RiskFactor]
+    missing_evidence: list[str] = Field(default_factory=list)
+
+
+class RunImpactResponse(StrictContractModel):
+    """Repository-derived file-level impact graph and explainable risk score."""
+
+    run_id: UUID
+    commit_sha: CommitSha
+    analysis_scope: Literal["file_imports_and_risk"] = "file_imports_and_risk"
+    analysis_status: Literal["complete", "partial", "metadata_only"]
+    source_access_available: bool
+    supported_languages: list[str]
+    affected_files: list[str]
+    parsed_files: list[str]
+    unsupported_files: list[str]
+    associated_tests: list[str]
+    edges: list[ImpactDependencyEdge]
+    risk: RunRiskAssessment
+    limitations: list[str] = Field(default_factory=list)
+
+
+SecurityCheckName = Literal["ruff_security", "secret_scan", "npm_audit"]
+
+
+class SecurityScanCreateRequest(StrictContractModel):
+    """Submit a repository security scan for an authorized GitHub repository."""
+
+    owner: str = Field(min_length=1, max_length=100)
+    repo: str = Field(min_length=1, max_length=100)
+    commit_sha: Optional[CommitSha] = None
+    branch: Optional[SafeRefName] = None
+    checks_requested: list[SecurityCheckName] = Field(
+        default_factory=lambda: ["ruff_security", "secret_scan"],
+        min_length=1,
+        max_length=3,
+    )
+    timeout_seconds: TimeoutSecondsInt = DEFAULT_TIMEOUT_SECONDS
+    idempotency_key: Optional[IdempotencyKey] = None
+
+
+class SecurityScannerStatus(StrictContractModel):
+    """Execution status for an individual security scanner."""
+
+    name: str
+    status: Literal["passed", "failed", "error", "not_run", "unavailable"]
+    duration_ms: Optional[int] = Field(default=None, ge=0)
+    message: Optional[str] = None
+
+
+class SecuritySeverityCounts(StrictContractModel):
+    """Aggregated security finding counts by severity."""
+
+    critical: int = Field(ge=0)
+    high: int = Field(ge=0)
+    medium: int = Field(ge=0)
+    low: int = Field(ge=0)
+    info: int = Field(ge=0)
+    total_open: int = Field(ge=0)
+
+
+class SecurityPostureSummary(StrictContractModel):
+    """Explainable security posture summary; unverified when no scanner executed."""
+
+    status: Literal["scored", "unverified"]
+    score: Optional[int] = Field(default=None, ge=0, le=100)
+    level: Optional[Literal["low", "medium", "high", "critical"]] = None
+    is_estimate: bool = True
+    executed_scanners: int = Field(ge=0)
+    requested_scanners: int = Field(ge=0)
+    explanation: str
+    limitations: list[str] = Field(default_factory=list)
+
+
+class SecurityScanSummary(StrictContractModel):
+    """Summary row for security scan history."""
+
+    run_id: UUID
+    repo_url: str
+    commit_sha: CommitSha
+    branch: Optional[str] = None
+    job_status: JobStatus
+    test_outcome: TestOutcome
+    checks_requested: list[str]
+    severity_counts: SecuritySeverityCounts
+    created_at: datetime
+    completed_at: Optional[datetime] = None
+
+
+class SecurityScanListResponse(StrictContractModel):
+    """List of repository security scans."""
+
+    items: list[SecurityScanSummary]
+    total: int = Field(ge=0)
+
+
+class SecurityScanDetailResponse(StrictContractModel):
+    """Detailed security scan status, scanner coverage, findings, and posture."""
+
+    run_id: UUID
+    repo_url: str
+    commit_sha: CommitSha
+    branch: Optional[str] = None
+    job_status: JobStatus
+    test_outcome: TestOutcome
+    error_code: Optional[str] = None
+    error_message: Optional[str] = None
+    scanners: list[SecurityScannerStatus]
+    findings: list[PersistedFindingResponse]
+    posture: SecurityPostureSummary
+    created_at: datetime
+    completed_at: Optional[datetime] = None

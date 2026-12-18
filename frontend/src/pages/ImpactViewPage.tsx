@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { isApiError } from "../api/errors";
-import { getRunAiAnalysis, getRunResults, listRuns } from "../api/runs";
+import { getRunAiAnalysis, getRunImpact, getRunResults, listRuns } from "../api/runs";
 import { EmptyState } from "../components/states/EmptyState";
 import { ErrorState } from "../components/states/ErrorState";
 import { LoadingState } from "../components/states/LoadingState";
@@ -10,11 +10,13 @@ import { TestOutcomeBadge } from "../components/status/TestOutcomeBadge";
 import { useOptionalDemo } from "../demo/DemoContext";
 import {
   DEMO_AI_BY_RUN,
+  DEMO_IMPACT_BY_RUN,
   DEMO_IMPACT_RELATIONS,
   DEMO_RESULTS_MAP,
 } from "../demo/demoData";
 import type {
   RunAiAnalysisResponse,
+  RunImpactResponse,
   RunListResponse,
   RunResultsResponse,
 } from "../types/contracts";
@@ -29,6 +31,8 @@ export function ImpactViewPage() {
   const [selectedRunId, setSelectedRunId] = useState<string>(routeRunId ?? "");
   const [results, setResults] = useState<RunResultsResponse | null>(null);
   const [aiAnalysis, setAiAnalysis] = useState<RunAiAnalysisResponse | null>(null);
+  const [impact, setImpact] = useState<RunImpactResponse | null>(null);
+  const [impactError, setImpactError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
 
@@ -39,12 +43,15 @@ export function ImpactViewPage() {
       setSelectedRunId(resolved);
       setResults(DEMO_RESULTS_MAP[resolved] ?? null);
       setAiAnalysis(DEMO_AI_BY_RUN[resolved] ?? null);
+      setImpact(DEMO_IMPACT_BY_RUN[resolved] ?? null);
+      setImpactError(null);
       setLoading(false);
       setError(null);
       return;
     }
     setLoading(true);
     setError(null);
+    setImpactError(null);
     try {
       const listResp = await listRuns({ limit: 20 });
       setRuns(listResp.items);
@@ -54,6 +61,7 @@ export function ImpactViewPage() {
       if (!resolvedRunId) {
         setResults(null);
         setAiAnalysis(null);
+        setImpact(null);
         return;
       }
       const resPayload = await getRunResults(resolvedRunId);
@@ -66,6 +74,15 @@ export function ImpactViewPage() {
           setAiAnalysis(null);
         } else {
           throw aiErr;
+        }
+      }
+      try {
+        const impactPayload = await getRunImpact(resolvedRunId);
+        setImpact(impactPayload);
+      } catch (impErr: unknown) {
+        setImpact(null);
+        if (isApiError(impErr) && impErr.statusCode !== 404) {
+          setImpactError(impErr.message || "Impact & risk endpoint unavailable.");
         }
       }
     } catch (err: unknown) {
@@ -221,18 +238,49 @@ export function ImpactViewPage() {
         <div className="cs-card cs-stack">
           <div className="cs-row-between">
             <h3 className="cs-card-title" style={{ fontSize: "1rem" }}>
-              2. Affected components &amp; verified facts
+              2. File dependency &amp; test edges
             </h3>
             <span className="badge badge-neutral">
-              {isDemo ? "Illustrative sample edges" : "Call graph unavailable"}
+              {isDemo
+                ? "Illustrative sample edges"
+                : impact
+                  ? `${impact.analysis_status} (${impact.edges.length} edges)`
+                  : "Edges unavailable"}
             </span>
           </div>
-          <p className="cs-help" style={{ margin: 0 }}>
-            {isDemo
-              ? "Illustrative file/test relationships for Demo Mode (not derived from a live static analyzer)."
-              : "Transitive caller/dependency graph edges are not provided by the current backend API. Grounded facts from AI analysis are shown below when available."}
-          </p>
-          {isDemo && DEMO_IMPACT_RELATIONS[results.run_id]?.length ? (
+          {impactError ? (
+            <p className="cs-help" role="status" style={{ margin: 0 }}>
+              {impactError}
+            </p>
+          ) : null}
+          {impact && impact.edges.length > 0 ? (
+            <ul className="cs-stack" style={{ listStyle: "none", margin: 0, padding: 0, gap: "8px" }}>
+              {impact.edges.map((edge, idx) => (
+                <li
+                  key={`edge-${idx}-${edge.source}-${edge.target}`}
+                  className="cs-card"
+                  style={{ padding: "10px 12px", backgroundColor: "var(--bg-subtle)" }}
+                >
+                  <div className="cs-row-between" style={{ gap: "8px" }}>
+                    <span className="cs-mono" style={{ fontWeight: 600, fontSize: "0.8125rem" }}>
+                      {edge.source} → {edge.target}
+                    </span>
+                    <span className="badge badge-neutral">
+                      {edge.relationship_type === "inferred_test_naming"
+                        ? "Inferred naming"
+                        : edge.relationship_type === "direct_test_import"
+                          ? "Direct test import"
+                          : "Direct import"}{" "}
+                      · {edge.confidence}
+                    </span>
+                  </div>
+                  <div className="cs-help" style={{ marginTop: "2px" }}>
+                    {edge.evidence}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : isDemo && DEMO_IMPACT_RELATIONS[results.run_id]?.length ? (
             <ul className="cs-stack" style={{ listStyle: "none", margin: 0, padding: 0, gap: "8px" }}>
               {DEMO_IMPACT_RELATIONS[results.run_id].map((rel, idx) => (
                 <li
@@ -249,6 +297,17 @@ export function ImpactViewPage() {
                 </li>
               ))}
             </ul>
+          ) : (
+            <p className="cs-help" style={{ margin: 0 }}>
+              {impact && impact.limitations.length > 0
+                ? impact.limitations[0]
+                : "No file-level import or test-association edges were derived for this run."}
+            </p>
+          )}
+          {impact && impact.unsupported_files.length > 0 ? (
+            <p className="cs-help" style={{ margin: 0 }}>
+              Unsupported or unparsed files: <span className="cs-mono">{impact.unsupported_files.join(", ")}</span>
+            </p>
           ) : null}
           {aiAnalysis && aiAnalysis.verified_facts.length > 0 ? (
             <ul className="cs-stack" style={{ listStyle: "none", margin: 0, padding: 0, gap: "8px" }}>
@@ -298,6 +357,56 @@ export function ImpactViewPage() {
                 </li>
               ))}
             </ul>
+          )}
+        </div>
+
+        <div className="cs-card cs-stack">
+          <div className="cs-row-between">
+            <h3 className="cs-card-title" style={{ fontSize: "1rem" }}>
+              4. Change-risk estimate
+            </h3>
+            {impact ? (
+              <span className="badge badge-neutral">
+                {impact.risk.score}/100 · {impact.risk.level} ({impact.risk.confidence} confidence)
+              </span>
+            ) : (
+              <span className="badge badge-neutral">Unavailable</span>
+            )}
+          </div>
+          {impact ? (
+            <>
+              <p className="cs-help" style={{ margin: 0 }}>
+                {impact.risk.explanation} (Heuristic estimate — not a confirmed defect or full call graph.)
+              </p>
+              <ul className="cs-stack" style={{ listStyle: "none", margin: 0, padding: 0, gap: "8px" }}>
+                {impact.risk.factors.map((factor) => (
+                  <li
+                    key={factor.key}
+                    className="cs-card"
+                    style={{ padding: "10px 12px", backgroundColor: "var(--bg-subtle)" }}
+                  >
+                    <div className="cs-row-between">
+                      <span style={{ fontWeight: 600 }}>{factor.label}</span>
+                      <span className="cs-mono cs-help">
+                        {factor.points}/{factor.max_points} ({factor.status})
+                      </span>
+                    </div>
+                    <div className="cs-help" style={{ marginTop: "2px" }}>
+                      {factor.evidence}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              {impact.risk.missing_evidence.length > 0 ? (
+                <div className="cs-help">
+                  <strong>Missing evidence:</strong> {impact.risk.missing_evidence.join(" ")}
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <p className="cs-help" style={{ margin: 0 }}>
+              Risk assessment unavailable for this run.
+            </p>
           )}
         </div>
       </div>

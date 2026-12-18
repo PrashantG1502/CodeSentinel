@@ -11,6 +11,7 @@ import type {
   RunCreateRequest,
   RunCreateResponse,
   RunFindingsListResponse,
+  RunImpactResponse,
   RunListResponse,
   RunResultsResponse,
   RunStatusResponse,
@@ -138,6 +139,16 @@ export function getRunAiAnalysis(
 ): Promise<RunAiAnalysisResponse> {
   return requestJson<RunAiAnalysisResponse>(
     `/api/v1/runs/${encodeURIComponent(runId)}/ai-analysis`,
+    withSignal({ method: "GET" }, signal),
+  );
+}
+
+export function getRunImpact(
+  runId: string,
+  signal?: AbortSignal,
+): Promise<RunImpactResponse> {
+  return requestJson<RunImpactResponse>(
+    `/api/v1/runs/${encodeURIComponent(runId)}/impact`,
     withSignal({ method: "GET" }, signal),
   );
 }

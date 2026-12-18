@@ -18,6 +18,7 @@ from app.api.v1.findings import router as findings_router
 from app.api.v1.github import router as github_router
 from app.api.v1.runner import router as runner_router
 from app.api.v1.runs import router as runs_router
+from app.api.v1.security import router as security_router
 from app.core.config import Settings, get_settings, validate_startup_configuration
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
@@ -118,6 +119,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     app.include_router(runs_router)
     app.include_router(findings_router)
     app.include_router(runner_router)
+    app.include_router(security_router)
 
     return app
 
