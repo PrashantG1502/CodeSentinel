@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   decideGeneratedTest,
   generateTestForRun,
@@ -12,27 +12,38 @@ import type {
   GeneratedTestResponse,
 } from "../../types/contracts";
 
+const DEFAULT_POLL_INTERVAL_MS = 2000;
+const DEFAULT_MAX_POLL_ATTEMPTS = 15;
+const MAX_CONSECUTIVE_POLL_ERRORS = 3;
+
 interface TestIntelligencePanelProps {
   runId: string;
   repoUrl: string;
   isDemo: boolean;
+  pollIntervalMs?: number;
+  maxPollAttempts?: number;
 }
 
 export function TestIntelligencePanel({
   runId,
   repoUrl,
   isDemo,
+  pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+  maxPollAttempts = DEFAULT_MAX_POLL_ATTEMPTS,
 }: TestIntelligencePanelProps) {
   const [generatedTests, setGeneratedTests] = useState<GeneratedTestResponse[]>([]);
   const [flakyTests, setFlakyTests] = useState<FlakyTestSummary[]>([]);
   const [targetHint, setTargetHint] = useState("");
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const activeRunIdRef = useRef(runId);
+  activeRunIdRef.current = runId;
 
   const loadIntelligence = useCallback(async () => {
+    const requestedRunId = runId;
     if (isDemo) {
       setGeneratedTests(
-        DEMO_GENERATED_TESTS.filter((t) => t.baseline_run_id === runId)
+        DEMO_GENERATED_TESTS.filter((t) => t.baseline_run_id === requestedRunId)
       );
       setFlakyTests(
         DEMO_FLAKY_TESTS.filter((f) => f.repo_url === repoUrl)
@@ -42,9 +53,12 @@ export function TestIntelligencePanel({
     }
     try {
       const [genResp, flakyResp] = await Promise.all([
-        listGeneratedTests(runId).catch(() => null),
+        listGeneratedTests(requestedRunId).catch(() => null),
         listFlakyTests(repoUrl).catch(() => null),
       ]);
+      if (activeRunIdRef.current !== requestedRunId) {
+        return;
+      }
       if (genResp) {
         setGeneratedTests(genResp.items);
       }
@@ -57,8 +71,75 @@ export function TestIntelligencePanel({
   }, [isDemo, repoUrl, runId]);
 
   useEffect(() => {
+    setGeneratedTests([]);
+    setFlakyTests([]);
+    setErrorMsg(null);
     void loadIntelligence();
   }, [loadIntelligence]);
+
+  const hasVerifyingTest =
+    !isDemo && generatedTests.some((gt) => gt.status === "verifying");
+
+  useEffect(() => {
+    if (!hasVerifyingTest) {
+      return;
+    }
+    let cancelled = false;
+    let timerId: number | undefined;
+    let attempts = 0;
+    let consecutiveErrors = 0;
+    const polledRunId = runId;
+
+    const scheduleNext = () => {
+      if (cancelled || attempts >= maxPollAttempts) {
+        return;
+      }
+      timerId = window.setTimeout(() => {
+        void pollOnce();
+      }, pollIntervalMs);
+    };
+
+    const pollOnce = async () => {
+      if (cancelled || activeRunIdRef.current !== polledRunId) {
+        return;
+      }
+      attempts += 1;
+      try {
+        const genResp = await listGeneratedTests(polledRunId);
+        if (cancelled || activeRunIdRef.current !== polledRunId) {
+          return;
+        }
+        consecutiveErrors = 0;
+        setGeneratedTests(genResp.items);
+        if (genResp.items.some((gt) => gt.status === "verifying")) {
+          scheduleNext();
+        }
+      } catch (err) {
+        if (cancelled || activeRunIdRef.current !== polledRunId) {
+          return;
+        }
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= MAX_CONSECUTIVE_POLL_ERRORS || attempts >= maxPollAttempts) {
+          setErrorMsg(
+            err instanceof Error
+              ? err.message
+              : "Unable to refresh generated test verification status."
+          );
+          return;
+        }
+        scheduleNext();
+      }
+    };
+
+    scheduleNext();
+
+    return () => {
+      cancelled = true;
+      if (timerId !== undefined) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, [hasVerifyingTest, maxPollAttempts, pollIntervalMs, runId]);
 
   const handleGenerate = async () => {
     if (isDemo) return;

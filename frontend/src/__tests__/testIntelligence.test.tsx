@@ -1,8 +1,9 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../App";
+import { TestIntelligencePanel } from "../components/runs/TestIntelligencePanel";
 
 const RUN_ID = "550e8400-e29b-41d4-a716-446655440000";
 const TEST_ID = "aa0e8400-e29b-41d4-a716-446655440011";
@@ -266,5 +267,168 @@ describe("AI Auto Test Generation & Flaky Test Detection on /run/:id", () => {
     expect(screen.getByText(/tests\/webhook\.signature\.test\.ts/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Generate Grounded Test" })).toBeDisabled();
     expect(fetchSpy.mock.calls.length).toBe(callsBefore);
+  });
+
+  it.each([
+    ["verified"],
+    ["verification_failed"],
+    ["blocked"],
+  ] as const)(
+    "polls verifying generated test until terminal status '%s' and stops",
+    async (terminalStatus) => {
+      let pollCount = 0;
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.endsWith(`/api/v1/runs/${RUN_ID}/generated-tests`)) {
+          pollCount += 1;
+          const status = pollCount >= 2 ? terminalStatus : "verifying";
+          return new Response(
+            JSON.stringify({
+              run_id: RUN_ID,
+              total: 1,
+              items: [
+                {
+                  test_id: TEST_ID,
+                  baseline_run_id: RUN_ID,
+                  baseline_commit_sha: SHA,
+                  framework: "pytest",
+                  target_file_path: "app/webhook.py",
+                  test_file_path: "tests/test_webhook_gen.py",
+                  target_behavior: "Verify signature",
+                  rationale: "Grounded test",
+                  test_code: "def test_sig(): assert True\n",
+                  content_digest: DIGEST,
+                  source_references: ["app/webhook.py:1"],
+                  limitations: [],
+                  provider: "gemini",
+                  model: "gemini-3.1-flash-lite",
+                  status,
+                  decision_note: null,
+                  candidate_run_id: RUN_ID,
+                  created_at: "2026-12-18T12:00:00Z",
+                  updated_at: "2026-12-18T12:00:00Z",
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.includes("/api/v1/flaky-tests")) {
+          return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 });
+        }
+        return new Response(JSON.stringify({}), { status: 404 });
+      });
+
+      render(
+        <TestIntelligencePanel
+          runId={RUN_ID}
+          repoUrl="https://github.com/acme/pay"
+          isDemo={false}
+          pollIntervalMs={10}
+          maxPollAttempts={5}
+        />
+      );
+
+      expect(await screen.findByText("verifying")).toBeInTheDocument();
+      expect(await screen.findByText(terminalStatus)).toBeInTheDocument();
+
+      const callsAtTerminal = fetchSpy.mock.calls.filter(([u]) =>
+        String(u).endsWith(`/api/v1/runs/${RUN_ID}/generated-tests`)
+      ).length;
+      await new Promise((r) => setTimeout(r, 50));
+      const callsAfter = fetchSpy.mock.calls.filter(([u]) =>
+        String(u).endsWith(`/api/v1/runs/${RUN_ID}/generated-tests`)
+      ).length;
+      expect(callsAfter).toBe(callsAtTerminal);
+    }
+  );
+
+  it("recovers from transient poll failure, bounds repeated errors, and cleans up on run switch/unmount", async () => {
+    const RUN_B = "660e8400-e29b-41d4-a716-446655440099";
+    let callsRunA = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith(`/api/v1/runs/${RUN_ID}/generated-tests`)) {
+        callsRunA += 1;
+        if (callsRunA === 1) {
+          return new Response(
+            JSON.stringify({
+              run_id: RUN_ID,
+              total: 1,
+              items: [
+                {
+                  test_id: TEST_ID,
+                  baseline_run_id: RUN_ID,
+                  baseline_commit_sha: SHA,
+                  framework: "pytest",
+                  target_file_path: "app/webhook.py",
+                  test_file_path: "tests/test_webhook_gen.py",
+                  target_behavior: "Verify signature",
+                  rationale: "Grounded test",
+                  test_code: "def test_sig(): assert True\n",
+                  content_digest: DIGEST,
+                  source_references: ["app/webhook.py:1"],
+                  limitations: [],
+                  provider: "gemini",
+                  model: "gemini-3.1-flash-lite",
+                  status: "verifying",
+                  decision_note: null,
+                  candidate_run_id: RUN_ID,
+                  created_at: "2026-12-18T12:00:00Z",
+                  updated_at: "2026-12-18T12:00:00Z",
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({ error: { code: "SERVER_ERROR", message: "Transient failure" } }),
+          { status: 500 }
+        );
+      }
+      if (url.endsWith(`/api/v1/runs/${RUN_B}/generated-tests`)) {
+        return new Response(JSON.stringify({ run_id: RUN_B, total: 0, items: [] }), { status: 200 });
+      }
+      if (url.includes("/api/v1/flaky-tests")) {
+        return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    const { rerender, unmount } = render(
+      <TestIntelligencePanel
+        runId={RUN_ID}
+        repoUrl="https://github.com/acme/pay"
+        isDemo={false}
+        pollIntervalMs={10}
+        maxPollAttempts={6}
+      />
+    );
+
+    expect(await screen.findByText("verifying")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(/Transient failure/i);
+    });
+    // 1 initial load + 3 consecutive poll failures = 4 calls max
+    expect(callsRunA).toBe(4);
+
+    // Switching runId clears stale items & error and stops polling old run
+    rerender(
+      <TestIntelligencePanel
+        runId={RUN_B}
+        repoUrl="https://github.com/acme/pay"
+        isDemo={false}
+        pollIntervalMs={10}
+        maxPollAttempts={6}
+      />
+    );
+    expect(await screen.findByText(/No generated test proposals recorded for this run/i)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    const callsBeforeUnmount = fetchSpy.mock.calls.length;
+    unmount();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(fetchSpy.mock.calls.length).toBe(callsBeforeUnmount);
   });
 });
