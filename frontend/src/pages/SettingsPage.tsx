@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { fetchAuthProviders, fetchCurrentUser } from '../api/auth.ts';
-import { getApiBaseUrl, getStoredAccessToken } from '../api/client.ts';
+import { fetchAuthProviders, fetchCurrentUser, logoutSession } from '../api/auth.ts';
+import { getApiBaseUrl, getStoredAccessToken, setStoredAccessToken } from '../api/client.ts';
 import { getRuntimeConfig } from '../api/config.ts';
 import { formatApiErrorMessage, isApiError } from '../api/errors.ts';
 import { disconnectGitHub, fetchGitHubStatus } from '../api/github.ts';
@@ -51,6 +51,7 @@ export function SettingsPage({
     useState<GitHubConnectionStatusResponse | null>(null);
   const [authError, setAuthError] = useState<unknown>(null);
   const [disconnectingGitHub, setDisconnectingGitHub] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
 
@@ -163,6 +164,23 @@ export function SettingsPage({
       setAuthError(err);
     } finally {
       setDisconnectingGitHub(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (signingOut) {
+      return;
+    }
+    setSigningOut(true);
+    setAuthError(null);
+    try {
+      await logoutSession();
+      setStoredAccessToken(null);
+      window.dispatchEvent(new Event('codesentinel:auth-changed'));
+    } catch (err) {
+      setAuthError(err);
+    } finally {
+      setSigningOut(false);
     }
   };
 
@@ -383,9 +401,14 @@ export function SettingsPage({
             </div>
 
             <div className="cs-row">
-              <Link to="/signin" className="cs-button">
-                Manage Account & Sign-In
-              </Link>
+              <button
+                type="button"
+                className="cs-button cs-button--danger"
+                onClick={() => void handleSignOut()}
+                disabled={signingOut}
+              >
+                {signingOut ? 'Signing out...' : 'Sign out'}
+              </button>
               <Link to="/repositories" className="cs-button">
                 Browse Repositories
               </Link>

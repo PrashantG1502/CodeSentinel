@@ -16,6 +16,7 @@ import { RunDetailPage } from './pages/RunDetailPage.tsx';
 import { SecurityPage } from './pages/SecurityPage.tsx';
 import { SettingsPage } from './pages/SettingsPage.tsx';
 import { SignInNoticePage } from './pages/SignInNoticePage.tsx';
+import type { ThemePreference } from './hooks/useTheme.ts';
 
 function resolvePageTitle(pathname: string): string {
   if (pathname === '/run/new') {
@@ -38,9 +39,6 @@ function resolvePageTitle(pathname: string): string {
   }
   if (pathname.startsWith('/settings')) {
     return 'Settings';
-  }
-  if (pathname.startsWith('/signin')) {
-    return 'Account';
   }
   return 'Dashboard';
 }
@@ -84,7 +82,15 @@ function ProtectedRoute({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
-function SignInEntryRoute() {
+function SignInEntryRoute({
+  themePreference,
+  resolvedTheme,
+  onCycleTheme,
+}: {
+  themePreference: ThemePreference;
+  resolvedTheme: 'light' | 'dark';
+  onCycleTheme: () => void;
+}) {
   const auth = useAuth();
   const location = useLocation();
   const state = location.state as { from?: unknown } | null;
@@ -92,13 +98,31 @@ function SignInEntryRoute() {
   if (!auth.loading && auth.sessionAuthenticated) {
     return <Navigate to={resolveSafeRedirect(state?.from)} replace />;
   }
-  return <SignInNoticePage />;
+  return (
+    <SignInNoticePage
+      themePreference={themePreference}
+      resolvedTheme={resolvedTheme}
+      onCycleTheme={onCycleTheme}
+    />
+  );
 }
 
 function AppRoutesShell() {
   const location = useLocation();
   const pageTitle = resolvePageTitle(location.pathname);
   const { preference, resolved, setPreference, cycleTheme } = useTheme();
+
+  if (location.pathname.replace(/\/+$/, '') === '/signin') {
+    return (
+      <ErrorBoundary resetKey={location.pathname}>
+        <SignInEntryRoute
+          themePreference={preference}
+          resolvedTheme={resolved}
+          onCycleTheme={cycleTheme}
+        />
+      </ErrorBoundary>
+    );
+  }
 
   return (
     <AppShell
@@ -213,7 +237,6 @@ function AppRoutesShell() {
               </ProtectedRoute>
             }
           />
-          <Route path="/signin" element={<SignInEntryRoute />} />
           <Route path="*" element={<Navigate to="/signin" replace />} />
         </Routes>
       </ErrorBoundary>

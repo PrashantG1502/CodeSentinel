@@ -583,6 +583,10 @@ def validate_startup_configuration(
     enc_meta = describe_github_token_encryption(settings)
     if settings.environment == "production":
         try:
+            if not settings.effective_auth_required:
+                raise ConfigurationError(
+                    "AUTH_REQUIRED must be true in production."
+                )
             normalize_postgres_url(settings.database_url.get_secret_value())
             _validate_production_secret(
                 settings.get_signing_secret(),

@@ -306,7 +306,7 @@ export function AppShell({
                 Theme: {themePreference} ({resolvedTheme})
               </button>
             )}
-            <NavLink to="/signin" className="btn btn-sm">
+            <NavLink to={currentUser ? '/settings' : '/signin'} className="btn btn-sm">
               {currentUser ? currentUser.display_name : 'Account'}
             </NavLink>
           </div>

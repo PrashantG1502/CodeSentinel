@@ -142,6 +142,75 @@ describe('SettingsPage (/settings)', () => {
     ).toBe(true);
   });
 
+  it('signs out from Settings and clears the stored bearer token', async () => {
+    let authenticated = true;
+    let logoutCalled = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/health')) {
+        return new Response(JSON.stringify({ status: 'ok', database: 'ok' }), {
+          status: 200,
+        });
+      }
+      if (url.endsWith('/api/v1/auth/providers')) {
+        return new Response(
+          JSON.stringify({
+            auth_required: true,
+            providers: { google: false, github: false },
+            session_authenticated: authenticated,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/api/v1/auth/me')) {
+        return new Response(
+          JSON.stringify({
+            user_id: '11111111-1111-1111-1111-111111111111',
+            email: 'dev@example.com',
+            display_name: 'Dev User',
+            auth_provider: 'google',
+            workspace_id: null,
+            expires_at: null,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/api/v1/github/status')) {
+        return new Response(
+          JSON.stringify({
+            oauth_configured: false,
+            connected: false,
+            github_login: null,
+            github_user_id: null,
+            scopes: [],
+            updated_at: null,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/api/v1/auth/logout') && init?.method === 'POST') {
+        logoutCalled = true;
+        authenticated = false;
+        return new Response(null, { status: 204 });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    window.sessionStorage.setItem('codesentinel.bearer_token', 'test-session-token');
+    render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <SettingsHarness />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Dev User')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+
+    expect(await screen.findByText('Not signed in')).toBeInTheDocument();
+    expect(logoutCalled).toBe(true);
+    expect(window.sessionStorage.getItem('codesentinel.bearer_token')).toBeNull();
+  });
+
   it('displays disconnected error states when backend is unreachable and recovers on retry', async () => {
     let shouldFail = true;
 

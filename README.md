@@ -63,6 +63,8 @@ AI_ENABLED=true
 AI_PROVIDER=noop
 ```
 
+`AUTH_REQUIRED=false` is for local demo use only. Set `ENVIRONMENT=production` and `AUTH_REQUIRED=true` for deployed production; startup rejects production configuration that disables authentication.
+
 Optional external integrations (leave blank if unused; the backend reports unconfigured OAuth honestly as `503 OAUTH_NOT_CONFIGURED`):
 - OAuth: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`
 - External AI: `AI_PROVIDER=openai` (or `gemini`), `AI_API_KEY`, `AI_MODEL`

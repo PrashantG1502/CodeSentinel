@@ -23,6 +23,19 @@ function mockBaselineApi() {
         { status: 200 },
       );
     }
+    if (url.endsWith('/api/v1/auth/me')) {
+      return new Response(
+        JSON.stringify({
+          user_id: '11111111-1111-1111-1111-111111111111',
+          email: 'dev@example.com',
+          display_name: 'Dev User',
+          auth_provider: 'google',
+          workspace_id: null,
+          expires_at: null,
+        }),
+        { status: 200 },
+      );
+    }
     if (url.endsWith('/api/v1/github/status')) {
       return new Response(
         JSON.stringify({
@@ -58,6 +71,10 @@ describe('AppShell and integrated navigation', () => {
     expect(screen.getByText('CodeSentinel')).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeInTheDocument();
     expect(await screen.findByText('No recent verification runs')).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'Dev User' })).toHaveAttribute(
+      'href',
+      '/settings',
+    );
 
     const dashboardLink = screen.getByRole('link', { name: 'Dashboard' });
     const newVerificationLink = screen.getByRole('link', { name: 'New Verification' });

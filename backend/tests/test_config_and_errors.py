@@ -299,9 +299,21 @@ def test_production_startup_validation_passes_with_valid_settings() -> None:
     validate_startup_configuration(_valid_prod_settings())
 
 
+def test_development_startup_allows_optional_authentication() -> None:
+    settings = Settings(
+        _env_file=None,
+        ENVIRONMENT="development",
+        AUTH_REQUIRED=False,
+    )
+
+    validate_startup_configuration(settings)
+    assert settings.effective_auth_required is False
+
+
 @pytest.mark.parametrize(
     ("overrides", "expected_match"),
     [
+        ({"AUTH_REQUIRED": False}, "AUTH_REQUIRED"),
         ({"DATABASE_URL": ""}, "DATABASE_URL"),
         ({"JWT_SECRET": "short", "SESSION_SECRET": ""}, "JWT_SECRET / SESSION_SECRET"),
         ({"JWT_SECRET": "changeme-replace-with-a-real-secret-value"}, "placeholder"),

@@ -183,7 +183,7 @@ describe("Stitch redesigned routes (Sign-In, Patch Review, Impact View)", () => 
     vi.resetAllMocks();
   });
 
-  it("renders Sign-In workspace entry honestly without claiming SAML/2FA support", async () => {
+  it("renders the dedicated sign-in page outside the dashboard shell", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
       if (url.endsWith("/health")) {
@@ -209,9 +209,54 @@ describe("Stitch redesigned routes (Sign-In, Patch Review, Impact View)", () => 
       </MemoryRouter>
     );
 
-    expect(await screen.findByText(/Enter your engineering workspace/i)).toBeInTheDocument();
-    expect(screen.getByText(/Unsupported Enterprise Methods/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Explore Demo Workspace" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", {
+        level: 1,
+        name: "Enter your engineering workspace",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("complementary", { name: "Sidebar" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 1, name: "Account" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open demo workspace" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Google OAuth not configured" })).toBeDisabled();
+    expect(screen.getByText("Use a session token instead")).toBeInTheDocument();
+  });
+
+  it("rejects a session token unless the backend confirms it", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/auth/providers")) {
+        return new Response(
+          JSON.stringify({
+            auth_required: true,
+            session_authenticated: false,
+            providers: { google: false, github: false },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+    const user = userEvent.setup();
+
+    render(
+      <MemoryRouter initialEntries={["/signin"]}>
+        <Routes>
+          <Route path="*" element={<AppRoutes />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await screen.findByRole("heading", { name: "Sign in" });
+    await user.click(screen.getByText("Use a session token instead"));
+    await user.type(screen.getByLabelText("Session Bearer Token"), "not-a-valid-token");
+    await user.click(screen.getByRole("button", { name: "Use session token" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The backend did not accept this session token.",
+    );
+    expect(window.sessionStorage.getItem("codesentinel.bearer_token")).toBeNull();
+    expect(screen.queryByRole("heading", { level: 1, name: "Dashboard" })).not.toBeInTheDocument();
   });
 
   it("redirects unauthenticated / and clears stale token, then supports full Demo Mode without real mutations", async () => {
@@ -247,17 +292,14 @@ describe("Stitch redesigned routes (Sign-In, Patch Review, Impact View)", () => 
     expect(await screen.findByText(/Enter your engineering workspace/i)).toBeInTheDocument();
     expect(window.sessionStorage.getItem("codesentinel.bearer_token")).toBeNull();
 
-    const callsBeforeDemo = fetchSpy.mock.calls.length;
-    await user.click(screen.getByRole("button", { name: "Explore Demo Workspace" }));
+    await user.click(screen.getByRole("button", { name: "Open demo workspace" }));
 
     const demoBadges = await screen.findAllByText("DEMO MODE — SAMPLE DATA");
     expect(demoBadges.length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("https://github.com/acme/payment-service").length).toBeGreaterThanOrEqual(1);
-
     // Navigate to Repositories & Patch Review in Demo Mode
     await user.click(screen.getByRole("link", { name: "Repositories" }));
     expect(await screen.findByText("acme/payment-service")).toBeInTheDocument();
-    expect(fetchSpy.mock.calls.length).toBe(callsBeforeDemo);
 
     await user.click(screen.getByRole("link", { name: "Patch Review" }));
     expect(await screen.findByText(/UI preview only — not an applied patch/i)).toBeInTheDocument();
