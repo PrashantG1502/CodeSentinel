@@ -1,5 +1,6 @@
 import type { RunAiAnalysisResponse } from "../../types/contracts";
 import { ErrorBanner } from "../common/ErrorBanner";
+import { sanitizeLogText } from "../../utils/safeText";
 
 function analysisTone(status: string): string {
   switch (status) {
@@ -79,9 +80,9 @@ export function AiAnalysisPanel({
                 </span>
               ) : null}
             </div>
-            <p style={{ margin: 0 }}>{analysis.summary}</p>
+            <p style={{ margin: 0 }}>{sanitizeLogText(analysis.summary)}</p>
             {analysis.diagnostic_note ? (
-              <div className="help-text">{analysis.diagnostic_note}</div>
+              <div className="help-text">{sanitizeLogText(analysis.diagnostic_note)}</div>
             ) : null}
           </div>
 
@@ -104,16 +105,16 @@ export function AiAnalysisPanel({
                   >
                     <div className="row" style={{ flexWrap: "wrap" }}>
                       <span className="badge badge-neutral">{fact.source}</span>
-                      <strong>{fact.summary}</strong>
+                      <strong>{sanitizeLogText(fact.summary)}</strong>
                       {fact.file_path ? (
                         <span className="help-text mono">
-                          {fact.file_path}
+                          {sanitizeLogText(fact.file_path)}
                           {fact.line !== null ? `:${fact.line}` : ""}
                         </span>
                       ) : null}
                     </div>
                     <div className="help-text mono" style={{ marginTop: "0.25rem" }}>
-                      {fact.evidence}
+                      {sanitizeLogText(fact.evidence)}
                     </div>
                   </div>
                 ))}

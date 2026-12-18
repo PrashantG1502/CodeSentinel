@@ -1,4 +1,5 @@
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { ErrorBoundary } from './components/common/ErrorBoundary.tsx';
 import { AppShell } from './components/layout/AppShell.tsx';
 import { useTheme } from './hooks/useTheme.ts';
 import { DashboardPage } from './pages/DashboardPage.tsx';
@@ -72,7 +73,11 @@ export function AppRoutes() {
 }
 
 export function App() {
-  return <AppRoutes />;
+  return (
+    <ErrorBoundary>
+      <AppRoutes />
+    </ErrorBoundary>
+  );
 }
 
 export default App;
