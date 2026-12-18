@@ -180,7 +180,7 @@ function mockStandardApis(
 describe("Stitch redesigned routes (Sign-In, Patch Review, Impact View)", () => {
   afterEach(() => {
     window.sessionStorage.clear();
-    vi.restoreAllMocks();
+    vi.resetAllMocks();
   });
 
   it("renders Sign-In workspace entry honestly without claiming SAML/2FA support", async () => {
