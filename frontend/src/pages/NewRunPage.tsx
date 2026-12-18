@@ -7,6 +7,7 @@ import { DisconnectedState } from '../components/states/DisconnectedState.tsx';
 import { ErrorState } from '../components/states/ErrorState.tsx';
 import '../components/ui.css';
 import { useRecentRuns } from '../hooks/useRecentRuns.ts';
+import { useOptionalDemo } from '../demo/DemoContext.tsx';
 
 const SHA_40_RE = /^[0-9a-fA-F]{40}$/;
 const IDEMPOTENCY_KEY_RE = /^[a-zA-Z0-9._:/-]+$/;
@@ -84,6 +85,7 @@ function validateNewRunForm(values: FormValues): Record<string, string> {
 
 export function NewRunPage() {
   const navigate = useNavigate();
+  const demo = useOptionalDemo();
   const { addRunId } = useRecentRuns();
   const inFlightRef = useRef(false);
 
@@ -105,6 +107,34 @@ export function NewRunPage() {
         : [...prev, checkName],
     );
   };
+
+  if (demo?.isDemoMode) {
+    return (
+      <section aria-labelledby="new-run-demo-heading" className="cs-stack">
+        <div className="cs-card cs-stack">
+          <div className="cs-row-between">
+            <h2 id="new-run-demo-heading" className="cs-card-title">
+              New Verification Run (Demo Mode)
+            </h2>
+            <span className="badge badge-warning">DEMO MODE — SAMPLE DATA</span>
+          </div>
+          <p className="cs-help" style={{ margin: 0 }}>
+            Live verification submission is disabled in Demo Mode so sample exploration never
+            dispatches jobs or mutates backend state. Inspect a pre-populated sample run or exit
+            Demo Mode to sign in and submit a real run.
+          </p>
+          <div className="cs-row">
+            <Link to="/run/demo-run-001" className="cs-button cs-button--primary">
+              Inspect Sample Run (demo-run-001)
+            </Link>
+            <Link to="/repositories" className="cs-button">
+              Browse Sample Repositories
+            </Link>
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();

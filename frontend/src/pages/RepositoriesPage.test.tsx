@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from '../App.tsx';
+import { RepositoriesPage } from './RepositoriesPage.tsx';
 
 const SHA_BRANCH = 'c1c2c3d4e5f60718293a4b5c6d7e8f9012345678';
 const RUN_CREATED_ID = '550e8400-e29b-41d4-a716-446655440055';
@@ -30,7 +31,7 @@ describe('RepositoriesPage (/repositories)', () => {
 
     render(
       <MemoryRouter initialEntries={['/repositories']}>
-        <App />
+        <RepositoriesPage />
       </MemoryRouter>,
     );
 

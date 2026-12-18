@@ -23,6 +23,17 @@ function mockTerminalRun(
       );
     }
 
+    if (url.endsWith("/api/v1/auth/providers")) {
+      return new Response(
+        JSON.stringify({
+          auth_required: false,
+          session_authenticated: true,
+          providers: { google: false, github: false },
+        }),
+        { status: 200 }
+      );
+    }
+
     if (url.endsWith(`/api/v1/runs/${RUN_ID}`)) {
       return new Response(
         JSON.stringify({
@@ -79,6 +90,17 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
         return new Response(JSON.stringify({ status: "ok", database: "ok" }), {
           status: 200,
         });
+      }
+
+      if (url.endsWith("/api/v1/auth/providers")) {
+        return new Response(
+          JSON.stringify({
+            auth_required: false,
+            session_authenticated: true,
+            providers: { google: false, github: false },
+          }),
+          { status: 200 }
+        );
       }
 
       if (url.endsWith(`/api/v1/runs/${RUN_ID}`)) {
@@ -198,6 +220,17 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
         return new Response(JSON.stringify({ status: "ok", database: "ok" }), {
           status: 200,
         });
+      }
+
+      if (url.endsWith("/api/v1/auth/providers")) {
+        return new Response(
+          JSON.stringify({
+            auth_required: false,
+            session_authenticated: true,
+            providers: { google: false, github: false },
+          }),
+          { status: 200 }
+        );
       }
 
       if (

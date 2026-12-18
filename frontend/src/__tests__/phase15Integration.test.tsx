@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../App";
 import { setStoredAccessToken } from "../api/client";
+import { SignInNoticePage } from "../pages/SignInNoticePage";
 
 const RUN_1 = "550e8400-e29b-41d4-a716-446655440011";
 const RUN_2 = "550e8400-e29b-41d4-a716-446655440012";
@@ -28,7 +29,7 @@ describe("Phase 15 Full-Stack Frontend Integration", () => {
           JSON.stringify({
             auth_required: false,
             providers: { google: false, github: false },
-            session_authenticated: false,
+            session_authenticated: true,
           }),
           { status: 200 }
         );
@@ -137,7 +138,7 @@ describe("Phase 15 Full-Stack Frontend Integration", () => {
           JSON.stringify({
             auth_required: false,
             providers: { google: false, github: false },
-            session_authenticated: false,
+            session_authenticated: true,
           }),
           { status: 200 }
         );
@@ -377,7 +378,7 @@ describe("Phase 15 Full-Stack Frontend Integration", () => {
 
     render(
       <MemoryRouter initialEntries={["/signin"]}>
-        <AppRoutes />
+        <SignInNoticePage />
       </MemoryRouter>
     );
 
@@ -397,7 +398,7 @@ describe("Phase 15 Full-Stack Frontend Integration", () => {
           JSON.stringify({
             auth_required: true,
             providers: { google: false, github: false },
-            session_authenticated: false,
+            session_authenticated: true,
           }),
           { status: 200 }
         );

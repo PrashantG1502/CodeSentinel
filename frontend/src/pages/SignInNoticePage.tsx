@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   fetchAuthProviders,
   fetchCurrentUser,
@@ -9,6 +9,7 @@ import {
 import { getStoredAccessToken, setStoredAccessToken } from "../api/client";
 import { ErrorBanner } from "../components/common/ErrorBanner";
 import { LoadingSkeleton } from "../components/common/LoadingSkeleton";
+import { useOptionalDemo } from "../demo/DemoContext";
 import type {
   AuthenticatedUserResponse,
   AuthProvidersStatusResponse,
@@ -26,6 +27,22 @@ export function SignInNoticePage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [bearerInput, setBearerInput] = useState(() => getStoredAccessToken() ?? "");
+  const demo = useOptionalDemo();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const requestedFrom = (location.state as { from?: unknown } | null)?.from;
+  const demoTarget =
+    typeof requestedFrom === "string" &&
+    requestedFrom.startsWith("/") &&
+    !requestedFrom.startsWith("//") &&
+    !requestedFrom.startsWith("/signin")
+      ? requestedFrom
+      : "/";
+
+  const handleEnterDemo = () => {
+    demo?.enterDemoMode();
+    navigate(demoTarget, { replace: true });
+  };
 
   const loadAuthState = useCallback(async () => {
     setLoading(true);
@@ -84,10 +101,20 @@ export function SignInNoticePage() {
   const githubConfigured = providersStatus?.providers.github ?? false;
 
   return (
-    <div className="stack" style={{ maxWidth: "620px", margin: "1rem auto" }}>
-      <div className="card stack">
-        <div className="row-between">
-          <h2 style={{ margin: 0, fontSize: "1.35rem" }}>Account & Authentication</h2>
+    <div className="cs-stack" style={{ maxWidth: "820px", margin: "0.5rem auto" }}>
+      <div className="cs-card cs-stack">
+        <div className="cs-row-between">
+          <div>
+            <p className="cs-help" style={{ margin: "0 0 0.25rem", textTransform: "uppercase", letterSpacing: "0.08em" }}>
+              Workspace Access
+            </p>
+            <h2 className="cs-editorial" style={{ margin: 0, fontSize: "1.65rem" }}>
+              Enter your engineering workspace
+            </h2>
+            <p className="cs-help" style={{ margin: "0.25rem 0 0" }}>
+              Account &amp; Authentication — connect with a configured OAuth provider or active session token.
+            </p>
+          </div>
           {providersStatus ? (
             <span
               className={`badge ${
@@ -180,6 +207,47 @@ export function SignInNoticePage() {
         )}
       </div>
 
+      {demo ? (
+        <div
+          className="cs-card cs-stack"
+          style={{
+            borderColor: "var(--accent-primary-border)",
+            backgroundColor: "var(--accent-primary-soft)",
+          }}
+        >
+          <div className="cs-row-between">
+            <div>
+              <h2 className="cs-card-title" style={{ fontSize: "1.125rem" }}>
+                Demo Workspace
+              </h2>
+              <p className="cs-help" style={{ margin: "4px 0 0" }}>
+                Explore sample repositories, verification runs, findings, and patch-review
+                workflows without connecting your account.
+              </p>
+            </div>
+            <span className="badge badge-info">Sample data</span>
+          </div>
+          <div className="cs-row">
+            <button
+              type="button"
+              className="cs-button cs-button--primary"
+              onClick={handleEnterDemo}
+            >
+              Explore Demo Workspace
+            </button>
+            {demo.isDemoMode ? (
+              <button
+                type="button"
+                className="cs-button"
+                onClick={() => demo.exitDemoMode()}
+              >
+                Exit Demo Mode
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       <form className="card stack" onSubmit={(e) => void handleApplyToken(e)}>
         <h2 style={{ margin: 0, fontSize: "1rem" }}>Session Bearer Token (JWT)</h2>
         <div className="help-text">
@@ -220,6 +288,20 @@ export function SignInNoticePage() {
           </Link>
         </div>
       </form>
+
+      <div className="cs-card cs-stack" style={{ backgroundColor: "var(--bg-subtle)" }}>
+        <div className="cs-row-between">
+          <h3 className="cs-card-title" style={{ fontSize: "0.95rem" }}>
+            Unsupported Enterprise Methods
+          </h3>
+          <span className="badge badge-neutral">Not configured</span>
+        </div>
+        <p className="cs-help" style={{ margin: 0 }}>
+          SAML SSO, two-factor authenticator enrollment, and self-service password reset are not
+          implemented on the current backend server. Use configured Google/GitHub OAuth or a valid
+          session Bearer token above.
+        </p>
+      </div>
     </div>
   );
 }

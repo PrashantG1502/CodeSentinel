@@ -1,9 +1,16 @@
+import type { ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { AuthProvider, useAuth } from './auth/AuthContext.tsx';
 import { ErrorBoundary } from './components/common/ErrorBoundary.tsx';
 import { AppShell } from './components/layout/AppShell.tsx';
+import { DisconnectedState } from './components/states/DisconnectedState.tsx';
+import { LoadingState } from './components/states/LoadingState.tsx';
+import { DemoProvider, useDemo } from './demo/DemoContext.tsx';
 import { useTheme } from './hooks/useTheme.ts';
 import { DashboardPage } from './pages/DashboardPage.tsx';
+import { ImpactViewPage } from './pages/ImpactViewPage.tsx';
 import { NewRunPage } from './pages/NewRunPage.tsx';
+import { PatchReviewPage } from './pages/PatchReviewPage.tsx';
 import { RepositoriesPage } from './pages/RepositoriesPage.tsx';
 import { RunDetailPage } from './pages/RunDetailPage.tsx';
 import { SettingsPage } from './pages/SettingsPage.tsx';
@@ -19,6 +26,12 @@ function resolvePageTitle(pathname: string): string {
   if (pathname.startsWith('/repositories')) {
     return 'Repositories';
   }
+  if (pathname.startsWith('/patch-review')) {
+    return 'Patch Review';
+  }
+  if (pathname.startsWith('/impact')) {
+    return 'Impact View';
+  }
   if (pathname.startsWith('/settings')) {
     return 'Settings';
   }
@@ -28,7 +41,57 @@ function resolvePageTitle(pathname: string): string {
   return 'Dashboard';
 }
 
-export function AppRoutes() {
+function resolveSafeRedirect(raw: unknown): string {
+  if (typeof raw === 'string' && raw.startsWith('/') && !raw.startsWith('//') && !raw.startsWith('/signin')) {
+    return raw;
+  }
+  return '/';
+}
+
+function ProtectedRoute({ children }: { children: ReactNode }) {
+  const auth = useAuth();
+  const demo = useDemo();
+  const location = useLocation();
+
+  if (demo.isDemoMode) {
+    return <>{children}</>;
+  }
+  if (auth.loading) {
+    return (
+      <LoadingState
+        title="Checking workspace session"
+        description="Verifying authentication status with the CodeSentinel backend."
+      />
+    );
+  }
+  if (auth.authError && !auth.providersStatus) {
+    return (
+      <DisconnectedState
+        title="Backend API unavailable"
+        description="Unable to reach the CodeSentinel backend to verify your session."
+        onRetry={() => void auth.refreshAuth()}
+      />
+    );
+  }
+  if (!auth.sessionAuthenticated) {
+    const target = `${location.pathname}${location.search}`;
+    return <Navigate to="/signin" replace state={{ from: target }} />;
+  }
+  return <>{children}</>;
+}
+
+function SignInEntryRoute() {
+  const auth = useAuth();
+  const location = useLocation();
+  const state = location.state as { from?: unknown } | null;
+
+  if (!auth.loading && auth.sessionAuthenticated) {
+    return <Navigate to={resolveSafeRedirect(state?.from)} replace />;
+  }
+  return <SignInNoticePage />;
+}
+
+function AppRoutesShell() {
   const location = useLocation();
   const pageTitle = resolvePageTitle(location.pathname);
   const { preference, resolved, setPreference, cycleTheme } = useTheme();
@@ -42,35 +105,109 @@ export function AppRoutes() {
     >
       <ErrorBoundary resetKey={location.pathname}>
         <Routes>
-          <Route path="/" element={<DashboardPage />} />
-          <Route path="/run/new" element={<NewRunPage />} />
-          <Route path="/run/:runId" element={<RunDetailPage />} />
-          <Route path="/repositories" element={<RepositoriesPage />} />
+          <Route
+            path="/"
+            element={
+              <ProtectedRoute>
+                <DashboardPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/run/new"
+            element={
+              <ProtectedRoute>
+                <NewRunPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/run/:runId"
+            element={
+              <ProtectedRoute>
+                <RunDetailPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/repositories"
+            element={
+              <ProtectedRoute>
+                <RepositoriesPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/patch-review"
+            element={
+              <ProtectedRoute>
+                <PatchReviewPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/patch-review/:runId"
+            element={
+              <ProtectedRoute>
+                <PatchReviewPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/impact"
+            element={
+              <ProtectedRoute>
+                <ImpactViewPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/impact/:runId"
+            element={
+              <ProtectedRoute>
+                <ImpactViewPage />
+              </ProtectedRoute>
+            }
+          />
           <Route
             path="/settings"
             element={
-              <SettingsPage
-                themePreference={preference}
-                resolvedTheme={resolved}
-                onChangeTheme={setPreference}
-              />
+              <ProtectedRoute>
+                <SettingsPage
+                  themePreference={preference}
+                  resolvedTheme={resolved}
+                  onChangeTheme={setPreference}
+                />
+              </ProtectedRoute>
             }
           />
           <Route
             path="/settings/theme"
             element={
-              <SettingsPage
-                themePreference={preference}
-                resolvedTheme={resolved}
-                onChangeTheme={setPreference}
-              />
+              <ProtectedRoute>
+                <SettingsPage
+                  themePreference={preference}
+                  resolvedTheme={resolved}
+                  onChangeTheme={setPreference}
+                />
+              </ProtectedRoute>
             }
           />
-          <Route path="/signin" element={<SignInNoticePage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
+          <Route path="/signin" element={<SignInEntryRoute />} />
+          <Route path="*" element={<Navigate to="/signin" replace />} />
         </Routes>
       </ErrorBoundary>
     </AppShell>
+  );
+}
+
+export function AppRoutes() {
+  return (
+    <AuthProvider>
+      <DemoProvider>
+        <AppRoutesShell />
+      </DemoProvider>
+    </AuthProvider>
   );
 }
 

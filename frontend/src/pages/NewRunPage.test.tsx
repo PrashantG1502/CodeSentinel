@@ -7,8 +7,21 @@ const VALID_SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
 const RUN_ID = '550e8400-e29b-41d4-a716-446655440000';
 
 describe('NewRunPage (/run/new)', () => {
-  it('validates repository URL and 40-char commit SHA before submitting', () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+  it('validates repository URL and 40-char commit SHA before submitting', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/auth/providers')) {
+        return new Response(
+          JSON.stringify({
+            auth_required: false,
+            session_authenticated: true,
+            providers: { google: false, github: false },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ status: 'ok', database: 'ok' }), { status: 200 });
+    });
 
     render(
       <MemoryRouter initialEntries={['/run/new']}>
@@ -16,7 +29,7 @@ describe('NewRunPage (/run/new)', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.change(screen.getByLabelText(/Repository URL/i), {
+    fireEvent.change(await screen.findByLabelText(/Repository URL/i), {
       target: { value: 'https://user:secret@github.com/org/repo' },
     });
     fireEvent.change(screen.getByLabelText(/Pinned Commit SHA/i), {
@@ -44,6 +57,23 @@ describe('NewRunPage (/run/new)', () => {
 
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       const url = String(input);
+      if (url.endsWith('/health')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ status: 'ok', database: 'ok' }), { status: 200 }),
+        );
+      }
+      if (url.endsWith('/api/v1/auth/providers')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              auth_required: false,
+              session_authenticated: true,
+              providers: { google: false, github: false },
+            }),
+            { status: 200 },
+          ),
+        );
+      }
       if (url.endsWith('/api/v1/runs') && init?.method === 'POST') {
         return postPromise;
       }
@@ -101,7 +131,7 @@ describe('NewRunPage (/run/new)', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.change(screen.getByLabelText(/Repository URL/i), {
+    fireEvent.change(await screen.findByLabelText(/Repository URL/i), {
       target: { value: 'https://github.com/example-org/codesentinel-sample' },
     });
     fireEvent.change(screen.getByLabelText(/Pinned Commit SHA/i), {
@@ -154,6 +184,19 @@ describe('NewRunPage (/run/new)', () => {
   it('displays backend validation error details and request_id honestly', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
+      if (url.endsWith('/health')) {
+        return new Response(JSON.stringify({ status: 'ok', database: 'ok' }), { status: 200 });
+      }
+      if (url.endsWith('/api/v1/auth/providers')) {
+        return new Response(
+          JSON.stringify({
+            auth_required: false,
+            session_authenticated: true,
+            providers: { google: false, github: false },
+          }),
+          { status: 200 },
+        );
+      }
       if (url.endsWith('/api/v1/runs') && init?.method === 'POST') {
         return new Response(
           JSON.stringify({
@@ -178,7 +221,7 @@ describe('NewRunPage (/run/new)', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.change(screen.getByLabelText(/Repository URL/i), {
+    fireEvent.change(await screen.findByLabelText(/Repository URL/i), {
       target: { value: 'https://github.com/example-org/repo' },
     });
     fireEvent.change(screen.getByLabelText(/Pinned Commit SHA/i), {

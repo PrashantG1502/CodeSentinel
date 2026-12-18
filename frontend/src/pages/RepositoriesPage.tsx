@@ -17,6 +17,13 @@ import { ErrorState } from "../components/states/ErrorState";
 import { LoadingState } from "../components/states/LoadingState";
 import "../components/ui.css";
 import { useRecentRuns } from "../hooks/useRecentRuns";
+import { useOptionalDemo } from "../demo/DemoContext";
+import {
+  DEMO_BRANCHES_BY_REPO,
+  DEMO_FILES_BY_PATH,
+  DEMO_REPOSITORIES,
+  DEMO_TREE_BY_REPO,
+} from "../demo/demoData";
 import type {
   GitHubBranchSummary,
   GitHubConnectionStatusResponse,
@@ -38,6 +45,7 @@ function isSafeHttpUrl(rawUrl: string): boolean {
 
 export function RepositoriesPage() {
   const navigate = useNavigate();
+  const demo = useOptionalDemo();
   const { addRunId } = useRecentRuns();
 
   const [loadingStatus, setLoadingStatus] = useState(true);
@@ -122,6 +130,9 @@ export function RepositoriesPage() {
   );
 
   const loadWorkspace = useCallback(async () => {
+    if (demo?.isDemoMode) {
+      return;
+    }
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -285,6 +296,16 @@ export function RepositoriesPage() {
   );
 
   const handleInspectBranches = async (repo: GitHubRepositorySummary) => {
+    if (demo?.isDemoMode) {
+      setSelectedRepo(repo);
+      const repoBranches = DEMO_BRANCHES_BY_REPO[repo.full_name] ?? [];
+      setBranches(repoBranches);
+      setSelectedBranch(repoBranches[0]?.name ?? repo.default_branch);
+      setSourceData(DEMO_TREE_BY_REPO[repo.full_name] ?? null);
+      setBranchError(null);
+      setSourceError(null);
+      return;
+    }
     branchAbortRef.current?.abort();
     sourceAbortRef.current?.abort();
     sourceRequestIdRef.current += 1;
@@ -366,6 +387,114 @@ export function RepositoriesPage() {
   };
 
   const statusApiErr = isApiError(statusError) ? statusError : null;
+
+  if (demo?.isDemoMode) {
+    const activeRepo = selectedRepo ?? DEMO_REPOSITORIES[0];
+    const activeBranches = DEMO_BRANCHES_BY_REPO[activeRepo.full_name] ?? [];
+    const activeTree = sourceData ?? DEMO_TREE_BY_REPO[activeRepo.full_name] ?? null;
+
+    return (
+      <section aria-labelledby="repositories-section-heading" className="cs-stack">
+        <div className="cs-card cs-row-between">
+          <div>
+            <h2 id="repositories-section-heading" className="cs-card-title">
+              Repositories Workspace
+            </h2>
+            <p className="cs-help" style={{ margin: "4px 0 0" }}>
+              Sample repository browser (Demo Mode) — inspect branches and source files without connecting GitHub OAuth.
+            </p>
+          </div>
+          <div className="cs-row">
+            <span className="badge badge-warning">DEMO MODE — SAMPLE DATA</span>
+            <Link to="/run/demo-run-001" className="cs-button cs-button--primary">
+              Inspect Sample Run
+            </Link>
+          </div>
+        </div>
+
+        <div className="cs-card cs-stack">
+          {DEMO_REPOSITORIES.map((repo) => (
+            <div
+              key={repo.id}
+              className="cs-card cs-row-between"
+              style={{ backgroundColor: "var(--bg-subtle)" }}
+            >
+              <div>
+                <div style={{ fontWeight: 600 }}>{repo.full_name}</div>
+                <div className="cs-help">{repo.description}</div>
+              </div>
+              <button
+                type="button"
+                className="cs-button"
+                onClick={() => void handleInspectBranches(repo)}
+              >
+                Inspect Sample Repo
+              </button>
+            </div>
+          ))}
+        </div>
+
+        <div className="cs-card cs-stack">
+          <div className="cs-row-between">
+            <h3 className="cs-card-title" style={{ fontSize: "1rem" }}>
+              {activeRepo.full_name} — Source &amp; Branches (Sample data)
+            </h3>
+            <select
+              aria-label="Sample branch"
+              className="input"
+              value={selectedBranch || activeBranches[0]?.name || "main"}
+              onChange={(e) => setSelectedBranch(e.target.value)}
+            >
+              {activeBranches.map((b) => (
+                <option key={b.name} value={b.name}>
+                  {b.name} ({shortCommitSha(b.commit_sha)})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {activeTree?.kind === "tree" ? (
+            <div className="cs-stack" style={{ gap: "6px" }}>
+              {activeTree.entries.map((entry) => (
+                <button
+                  key={entry.path}
+                  type="button"
+                  className="cs-button"
+                  style={{ justifyContent: "space-between", display: "flex" }}
+                  onClick={() =>
+                    setSourceData(DEMO_FILES_BY_PATH[entry.path] ?? activeTree)
+                  }
+                >
+                  <span className="cs-mono">{entry.path}</span>
+                  <span className="cs-help">{entry.size ?? 0} B</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+
+          {activeTree?.kind === "file" ? (
+            <div className="cs-stack">
+              <div className="cs-row-between">
+                <span className="cs-mono">{activeTree.path}</span>
+                <button
+                  type="button"
+                  className="cs-button"
+                  onClick={() =>
+                    setSourceData(DEMO_TREE_BY_REPO[activeRepo.full_name] ?? null)
+                  }
+                >
+                  Back to Tree
+                </button>
+              </div>
+              <pre className="cs-log-pre">
+                <code>{activeTree.content ?? ""}</code>
+              </pre>
+            </div>
+          ) : null}
+        </div>
+      </section>
+    );
+  }
   const isStatusDisconnected =
     statusApiErr?.kind === "network_unavailable" || statusApiErr?.statusCode === 503;
 

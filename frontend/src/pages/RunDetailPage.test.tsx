@@ -1,7 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { App } from '../App.tsx';
 import { RunDetailPage } from './RunDetailPage.tsx';
 
 const RUN_ID = '550e8400-e29b-41d4-a716-446655440000';
@@ -79,7 +78,10 @@ describe('RunDetailPage (/run/:runId)', () => {
 
     const firstRender = render(
       <MemoryRouter initialEntries={[`/run/${RUN_ID}`]}>
-        <App />
+        <Routes>
+          <Route path="/run/:runId" element={<RunDetailPage />} />
+          <Route path="/" element={<div>Dashboard</div>} />
+        </Routes>
       </MemoryRouter>,
     );
 
@@ -95,7 +97,10 @@ describe('RunDetailPage (/run/:runId)', () => {
     // Simulate browser refresh on the exact same /run/:runId route
     render(
       <MemoryRouter initialEntries={[`/run/${RUN_ID}`]}>
-        <App />
+        <Routes>
+          <Route path="/run/:runId" element={<RunDetailPage />} />
+          <Route path="/" element={<div>Dashboard</div>} />
+        </Routes>
       </MemoryRouter>,
     );
 
@@ -107,7 +112,10 @@ describe('RunDetailPage (/run/:runId)', () => {
   it('rejects malformed run IDs and displays backend 404 errors honestly', async () => {
     const { unmount } = render(
       <MemoryRouter initialEntries={['/run/not-a-uuid']}>
-        <App />
+        <Routes>
+          <Route path="/run/:runId" element={<RunDetailPage />} />
+          <Route path="/" element={<div>Dashboard</div>} />
+        </Routes>
       </MemoryRouter>,
     );
 
@@ -131,7 +139,10 @@ describe('RunDetailPage (/run/:runId)', () => {
 
     render(
       <MemoryRouter initialEntries={[`/run/${RUN_ID}`]}>
-        <App />
+        <Routes>
+          <Route path="/run/:runId" element={<RunDetailPage />} />
+          <Route path="/" element={<div>Dashboard</div>} />
+        </Routes>
       </MemoryRouter>,
     );
 
@@ -191,7 +202,10 @@ describe('RunDetailPage (/run/:runId)', () => {
 
     render(
       <MemoryRouter initialEntries={[`/run/${RUN_ID}`]}>
-        <App />
+        <Routes>
+          <Route path="/run/:runId" element={<RunDetailPage />} />
+          <Route path="/" element={<div>Dashboard</div>} />
+        </Routes>
       </MemoryRouter>,
     );
 
@@ -282,7 +296,10 @@ describe('RunDetailPage (/run/:runId)', () => {
 
     render(
       <MemoryRouter initialEntries={[`/run/${RUN_ID}`]}>
-        <App />
+        <Routes>
+          <Route path="/run/:runId" element={<RunDetailPage />} />
+          <Route path="/" element={<div>Dashboard</div>} />
+        </Routes>
       </MemoryRouter>,
     );
 
@@ -351,7 +368,10 @@ describe('RunDetailPage (/run/:runId)', () => {
 
     render(
       <MemoryRouter initialEntries={[`/run/${RUN_ID}`]}>
-        <App />
+        <Routes>
+          <Route path="/run/:runId" element={<RunDetailPage />} />
+          <Route path="/" element={<div>Dashboard</div>} />
+        </Routes>
       </MemoryRouter>,
     );
 
@@ -618,7 +638,10 @@ describe('RunDetailPage (/run/:runId)', () => {
 
     render(
       <MemoryRouter initialEntries={[`/run/${RUN_ID}`]}>
-        <App />
+        <Routes>
+          <Route path="/run/:runId" element={<RunDetailPage />} />
+          <Route path="/" element={<div>Dashboard</div>} />
+        </Routes>
       </MemoryRouter>,
     );
 
@@ -693,7 +716,10 @@ describe('RunDetailPage (/run/:runId)', () => {
 
     render(
       <MemoryRouter initialEntries={[`/run/${RUN_ID}`]}>
-        <App />
+        <Routes>
+          <Route path="/run/:runId" element={<RunDetailPage />} />
+          <Route path="/" element={<div>Dashboard</div>} />
+        </Routes>
       </MemoryRouter>,
     );
 
@@ -753,7 +779,10 @@ describe('RunDetailPage (/run/:runId)', () => {
 
     render(
       <MemoryRouter initialEntries={[`/run/${RUN_ID}`]}>
-        <App />
+        <Routes>
+          <Route path="/run/:runId" element={<RunDetailPage />} />
+          <Route path="/" element={<div>Dashboard</div>} />
+        </Routes>
       </MemoryRouter>,
     );
 
@@ -801,7 +830,10 @@ describe('RunDetailPage (/run/:runId)', () => {
 
     render(
       <MemoryRouter initialEntries={[`/run/${RUN_ID}`]}>
-        <App />
+        <Routes>
+          <Route path="/run/:runId" element={<RunDetailPage />} />
+          <Route path="/" element={<div>Dashboard</div>} />
+        </Routes>
       </MemoryRouter>,
     );
 

@@ -52,6 +52,17 @@ function installApiMocks() {
       );
     }
 
+    if (url.endsWith("/api/v1/auth/providers")) {
+      return new Response(
+        JSON.stringify({
+          auth_required: false,
+          session_authenticated: true,
+          providers: { google: false, github: false },
+        }),
+        { status: 200 }
+      );
+    }
+
     if (url.endsWith(`/api/v1/runs/${RUN_ID}`)) {
       return new Response(
         JSON.stringify({

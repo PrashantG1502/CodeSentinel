@@ -12,6 +12,7 @@ import { TestOutcomeBadge } from '../components/status/TestOutcomeBadge.tsx';
 import '../components/ui.css';
 import type { JobStatus, TestOutcome } from '../domain/verification.ts';
 import { useRecentRuns } from '../hooks/useRecentRuns.ts';
+import { useOptionalDemo } from '../demo/DemoContext.tsx';
 import { formatRunTimestamp, shortCommitSha } from '../utils/formatters.ts';
 
 const UUID_RE =
@@ -80,6 +81,7 @@ function failureKindLabel(kind: HydrationFailureKind): string {
 
 export function DashboardPage() {
   const navigate = useNavigate();
+  const demo = useOptionalDemo();
   const { runIds, addRunId, removeRunId, clearRunIds } = useRecentRuns();
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -117,6 +119,10 @@ export function DashboardPage() {
   };
 
   const loadDashboard = useCallback(async () => {
+    if (demo?.isDemoMode) {
+      setLoading(false);
+      return;
+    }
     loadAbortRef.current?.abort();
     const controller = new AbortController();
     loadAbortRef.current = controller;
@@ -429,6 +435,130 @@ export function DashboardPage() {
     field: `${item.runId.slice(0, 8)}... (${failureKindLabel(item.kind)})`,
     issue: item.message,
   }));
+
+  if (demo?.isDemoMode) {
+    const filteredDemoRuns = demo.demoRuns.filter((run) => {
+      if (jobStatusFilter !== 'all' && run.job_status !== jobStatusFilter) return false;
+      if (testOutcomeFilter !== 'all' && run.test_outcome !== testOutcomeFilter) return false;
+      if (searchQuery.trim()) {
+        const q = searchQuery.trim().toLowerCase();
+        if (
+          !run.repo_url.toLowerCase().includes(q) &&
+          !run.commit_sha.toLowerCase().includes(q) &&
+          !run.run_id.toLowerCase().includes(q)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    return (
+      <section aria-labelledby="dashboard-section-heading" className="cs-stack">
+        <div className="cs-card cs-row-between">
+          <div>
+            <h2 id="dashboard-section-heading" className="cs-card-title">
+              Verification Dashboard
+            </h2>
+            <p className="cs-help" style={{ margin: '4px 0 0' }}>
+              Sample Demo Mode workspace — inspect runs, findings, patch previews, and impact views without a live runner.
+            </p>
+          </div>
+          <div className="cs-row">
+            <span className="badge badge-warning">DEMO MODE — SAMPLE DATA</span>
+            <Link to="/repositories" className="cs-button cs-button--primary">
+              Browse Sample Repositories
+            </Link>
+          </div>
+        </div>
+
+        <div className="cs-card cs-stack">
+          <div className="cs-row" style={{ flexWrap: 'wrap', gap: '12px' }}>
+            <input
+              type="search"
+              aria-label="Filter sample runs"
+              className="input"
+              placeholder="Filter by repo, SHA, or run ID..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+            <select
+              aria-label="Filter by job status"
+              className="input"
+              value={jobStatusFilter}
+              onChange={(e) => setJobStatusFilter(e.target.value as 'all' | JobStatus)}
+            >
+              {JOB_STATUS_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by test outcome"
+              className="input"
+              value={testOutcomeFilter}
+              onChange={(e) => setTestOutcomeFilter(e.target.value as 'all' | TestOutcome)}
+            >
+              {TEST_OUTCOME_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {filteredDemoRuns.length === 0 ? (
+            <EmptyState
+              title="No sample runs match these filters"
+              description="Clear or adjust the status/search filters to view the deterministic sample runs."
+            />
+          ) : (
+            <table className="cs-table">
+              <thead>
+                <tr>
+                  <th>Repository &amp; Commit</th>
+                  <th>Job Status</th>
+                  <th>Test Outcome</th>
+                  <th>Created (UTC)</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredDemoRuns.map((run) => (
+                  <tr key={run.run_id}>
+                    <td>
+                      <div style={{ fontWeight: 600 }}>{run.repo_url}</div>
+                      <div className="cs-mono cs-help">
+                        {shortCommitSha(run.commit_sha)} · {run.branch ?? 'main'}
+                      </div>
+                    </td>
+                    <td>
+                      <JobStatusBadge status={run.job_status} />
+                    </td>
+                    <td>
+                      <TestOutcomeBadge outcome={run.test_outcome} />
+                    </td>
+                    <td className="cs-mono cs-help">{formatRunTimestamp(run.created_at)}</td>
+                    <td>
+                      <div className="cs-row">
+                        <Link to={`/run/${run.run_id}`} className="cs-button cs-button--primary">
+                          Inspect Run
+                        </Link>
+                        <Link to={`/patch-review/${run.run_id}`} className="cs-button">
+                          Patch Review
+                        </Link>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section aria-labelledby="dashboard-section-heading" className="cs-stack">

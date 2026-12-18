@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
-import { App } from '../App.tsx';
+import { DashboardPage } from './DashboardPage.tsx';
 import { recordRecentRunId } from '../hooks/useRecentRuns.ts';
 
 const RUN_1 = '550e8400-e29b-41d4-a716-446655440001';
@@ -58,7 +58,7 @@ describe('DashboardPage (/)', () => {
 
     render(
       <MemoryRouter initialEntries={['/']}>
-        <App />
+        <DashboardPage />
       </MemoryRouter>,
     );
 
@@ -101,7 +101,7 @@ describe('DashboardPage (/)', () => {
 
     render(
       <MemoryRouter initialEntries={['/']}>
-        <App />
+        <DashboardPage />
       </MemoryRouter>,
     );
 
@@ -160,7 +160,7 @@ describe('DashboardPage (/)', () => {
 
     render(
       <MemoryRouter initialEntries={['/']}>
-        <App />
+        <DashboardPage />
       </MemoryRouter>,
     );
 
@@ -222,7 +222,7 @@ describe('DashboardPage (/)', () => {
 
     render(
       <MemoryRouter initialEntries={['/']}>
-        <App />
+        <DashboardPage />
       </MemoryRouter>,
     );
 
@@ -293,7 +293,7 @@ describe('DashboardPage (/)', () => {
 
     render(
       <MemoryRouter initialEntries={['/']}>
-        <App />
+        <DashboardPage />
       </MemoryRouter>,
     );
 
@@ -384,7 +384,7 @@ describe('DashboardPage (/)', () => {
 
     render(
       <MemoryRouter initialEntries={['/']}>
-        <App />
+        <DashboardPage />
       </MemoryRouter>,
     );
 
@@ -462,7 +462,7 @@ describe('DashboardPage (/)', () => {
 
     render(
       <MemoryRouter initialEntries={['/']}>
-        <App />
+        <DashboardPage />
       </MemoryRouter>,
     );
 
@@ -593,7 +593,7 @@ describe('DashboardPage (/)', () => {
 
     render(
       <MemoryRouter initialEntries={['/']}>
-        <App />
+        <DashboardPage />
       </MemoryRouter>,
     );
 

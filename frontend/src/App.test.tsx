@@ -13,12 +13,25 @@ function mockBaselineApi() {
         headers: { 'Content-Type': 'application/json' },
       });
     }
-    if (url.includes('/api/v1/auth/providers')) {
+    if (url.endsWith('/api/v1/auth/providers')) {
       return new Response(
         JSON.stringify({
-          auth_required: false,
+          auth_required: true,
           providers: { google: false, github: false },
-          session_authenticated: false,
+          session_authenticated: true,
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith('/api/v1/github/status')) {
+      return new Response(
+        JSON.stringify({
+          oauth_configured: true,
+          connected: false,
+          github_login: null,
+          github_user_id: null,
+          scopes: [],
+          updated_at: null,
         }),
         { status: 200 },
       );
@@ -63,7 +76,7 @@ describe('AppShell and integrated navigation', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Repositories' })).toBeInTheDocument();
     expect(repositoriesLink).toHaveAttribute('aria-current', 'page');
     expect(
-      await screen.findByText('Sign in to browse authorized GitHub repositories'),
+      await screen.findByRole('button', { name: 'Connect GitHub' }),
     ).toBeInTheDocument();
 
     fireEvent.click(settingsLink);
