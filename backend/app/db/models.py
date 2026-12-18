@@ -18,6 +18,7 @@ from sqlalchemy import (
     Text,
     TypeDecorator,
     Uuid,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -507,6 +508,7 @@ class TestCaseObservation(Base):
     __tablename__ = "test_case_observations"
     __table_args__ = (
         Index("ix_test_obs_repo_node", "repo_url", "test_nodeid"),
+        UniqueConstraint("run_id", "test_nodeid", name="uq_test_obs_run_node"),
     )
 
     id: Mapped[UUID] = mapped_column(UUID_TYPE, primary_key=True, default=uuid4)

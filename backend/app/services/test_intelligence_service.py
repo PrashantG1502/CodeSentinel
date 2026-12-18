@@ -342,32 +342,41 @@ def record_test_observations_for_run(
         name = chk.get("name")
         outcome = chk.get("outcome")
         if name and outcome in ("passed", "failed", "error"):
-            db.add(
-                TestCaseObservation(
-                    run_id=run.id,
-                    owner_user_id=run.owner_user_id,
-                    repo_url=run.repo_url,
-                    commit_sha=run.commit_sha,
-                    environment_key=env_key,
-                    test_nodeid=f"check:{name}",
-                    outcome=outcome,
-                    observed_at=now,
+            test_nodeid = f"check:{name}"
+            try:
+                db.add(
+                    TestCaseObservation(
+                        run_id=run.id,
+                        owner_user_id=run.owner_user_id,
+                        repo_url=run.repo_url,
+                        commit_sha=run.commit_sha,
+                        environment_key=env_key,
+                        test_nodeid=test_nodeid,
+                        outcome=outcome,
+                        observed_at=now,
+                    )
                 )
-            )
+            except IntegrityError:
+                db.rollback()
+
     for finding in findings:
         if finding.get("category") == "test" and finding.get("title"):
-            db.add(
-                TestCaseObservation(
-                    run_id=run.id,
-                    owner_user_id=run.owner_user_id,
-                    repo_url=run.repo_url,
-                    commit_sha=run.commit_sha,
-                    environment_key=env_key,
-                    test_nodeid=str(finding["title"])[:500],
-                    outcome="failed",
-                    observed_at=now,
+            test_nodeid = str(finding["title"])[:500]
+            try:
+                db.add(
+                    TestCaseObservation(
+                        run_id=run.id,
+                        owner_user_id=run.owner_user_id,
+                        repo_url=run.repo_url,
+                        commit_sha=run.commit_sha,
+                        environment_key=env_key,
+                        test_nodeid=test_nodeid,
+                        outcome="failed",
+                        observed_at=now,
+                    )
                 )
-            )
+            except IntegrityError:
+                db.rollback()
 
 
 def detect_flaky_tests(
