@@ -502,3 +502,78 @@ export interface PatchComparisonResponse {
   summary: string;
   limitations: string[];
 }
+
+export type GeneratedTestStatus =
+  | "proposed"
+  | "approved"
+  | "rejected"
+  | "verifying"
+  | "verified"
+  | "verification_failed"
+  | "blocked";
+
+export interface GeneratedTestResponse {
+  test_id: string;
+  baseline_run_id: string;
+  baseline_commit_sha: string;
+  framework: string;
+  target_file_path: string;
+  test_file_path: string;
+  target_behavior: string;
+  rationale: string;
+  test_code: string;
+  content_digest: string;
+  source_references: string[];
+  limitations: string[];
+  provider: string;
+  model: string | null;
+  status: GeneratedTestStatus;
+  decision_note: string | null;
+  decided_by_user_id: string | null;
+  decided_at: string | null;
+  candidate_run_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GeneratedTestListResponse {
+  run_id: string;
+  items: GeneratedTestResponse[];
+  total: number;
+}
+
+export type FlakyClassification =
+  | "suspected_flaky"
+  | "consistently_failing"
+  | "infrastructure_error"
+  | "stable_passing"
+  | "insufficient_sample";
+
+export interface TestObservationHistoryItem {
+  run_id: string;
+  commit_sha: string;
+  environment_key: string;
+  outcome: string;
+  observed_at: string;
+}
+
+export interface FlakyTestSummary {
+  repo_url: string;
+  test_nodeid: string;
+  classification: FlakyClassification;
+  sample_size: number;
+  passed_count: number;
+  failed_count: number;
+  error_count: number;
+  failure_rate: number;
+  confidence: "high" | "medium" | "low";
+  comparable_environments: number;
+  comparable_commits: number;
+  limitations: string[];
+  history: TestObservationHistoryItem[];
+}
+
+export interface FlakyTestListResponse {
+  items: FlakyTestSummary[];
+  total: number;
+}

@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.errors import ConflictError
 from app.core.security import decrypt_provider_token
-from app.db.models import CandidatePatch, GitHubConnection, RunResult, VerificationRun, utc_now
+from app.db.models import CandidatePatch, GeneratedTest, GitHubConnection, RunResult, VerificationRun, utc_now
 from app.schemas import RunnerSourceAuthResponse
 from app.services import findings_service, github_service
 from app.services.runs_service import compute_payload_digest, get_run_or_404
@@ -142,6 +142,19 @@ def claim_next_run(
             and compute_diff_digest(candidate_patch.unified_diff) == candidate_patch.diff_digest
         ):
             verified_patch_diff = candidate_patch.unified_diff
+    else:
+        gen_test = db.execute(
+            select(GeneratedTest).where(GeneratedTest.candidate_run_id == run.id)
+        ).scalar_one_or_none()
+        if gen_test is not None:
+            from app.services.test_intelligence_service import compute_content_digest
+
+            if (
+                gen_test.status == "verifying"
+                and gen_test.baseline_commit_sha == run.commit_sha
+                and compute_content_digest(gen_test.test_code) == gen_test.content_digest
+            ):
+                verified_patch_diff = gen_test.unified_diff
 
     return RunnerClaimResponse(
         claimed=True,
@@ -341,6 +354,14 @@ def submit_results(
         run_id=run.id,
         findings=serialized_findings,
         now=now,
+    )
+    from app.services.test_intelligence_service import record_test_observations_for_run
+
+    record_test_observations_for_run(
+        db,
+        run=run,
+        checks=serialized_checks,
+        findings=serialized_findings,
     )
 
     db.commit()

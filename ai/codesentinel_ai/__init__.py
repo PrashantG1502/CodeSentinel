@@ -14,6 +14,13 @@ from codesentinel_ai.providers import (
     OpenAICompatibleProvider,
     build_provider,
 )
+from codesentinel_ai.test_generator import (
+    AiTestGenerationError,
+    GeneratedTestProposal,
+    generate_grounded_test_proposal,
+    validate_generated_test_syntax,
+    validate_permitted_test_path,
+)
 
 __all__ = [
     "AiAnalysisReport",
@@ -23,7 +30,9 @@ __all__ = [
     "AiProviderError",
     "AiProviderTimeoutError",
     "AiSettings",
+    "AiTestGenerationError",
     "GeminiProvider",
+    "GeneratedTestProposal",
     "GroundedContext",
     "NoOpProvider",
     "OpenAICompatibleProvider",
@@ -31,4 +40,7 @@ __all__ = [
     "VerifiedFact",
     "build_grounded_context",
     "build_provider",
+    "generate_grounded_test_proposal",
+    "validate_generated_test_syntax",
+    "validate_permitted_test_path",
 ]

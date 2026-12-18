@@ -53,6 +53,17 @@ class AiProvider(ABC):
     ) -> str:
         """Return raw JSON string matching {"summary": str, "findings": [...]}."""
 
+    def generate_json_from_prompt(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+    ) -> str:
+        """Execute a structured JSON generation request using this provider."""
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement generate_json_from_prompt."
+        )
+
     def close(self) -> None:
         """Release any underlying transport resources (no-op by default)."""
         return None
@@ -146,6 +157,17 @@ class OpenAICompatibleProvider(AiProvider):
             max_findings=max_findings,
             max_log_chars=max_log_chars,
         )
+        return self.generate_json_from_prompt(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+        )
+
+    def generate_json_from_prompt(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+    ) -> str:
         body: dict[str, Any] = {
             "model": self._settings.model,
             "temperature": 0,
@@ -251,6 +273,17 @@ class GeminiProvider(AiProvider):
             max_findings=max_findings,
             max_log_chars=max_log_chars,
         )
+        return self.generate_json_from_prompt(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+        )
+
+    def generate_json_from_prompt(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+    ) -> str:
         body: dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
@@ -344,6 +377,16 @@ class NoOpProvider(AiProvider):
                 ),
                 "findings": [],
             }
+        )
+
+    def generate_json_from_prompt(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+    ) -> str:
+        raise AiProviderConfigError(
+            "AI_PROVIDER is set to 'noop'; configure Gemini or OpenAI to generate tests."
         )
 
 

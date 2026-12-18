@@ -20,6 +20,7 @@ from app.api.v1.patches import router as patches_router
 from app.api.v1.runner import router as runner_router
 from app.api.v1.runs import router as runs_router
 from app.api.v1.security import router as security_router
+from app.api.v1.test_intelligence import router as test_intelligence_router
 from app.core.config import Settings, get_settings, validate_startup_configuration
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
@@ -122,6 +123,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     app.include_router(patches_router)
     app.include_router(runner_router)
     app.include_router(security_router)
+    app.include_router(test_intelligence_router)
 
     return app
 

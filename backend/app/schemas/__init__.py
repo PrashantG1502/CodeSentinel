@@ -494,3 +494,106 @@ class PatchComparisonResponse(StrictContractModel):
     finding_deltas: list[PatchFindingDelta]
     summary: str
     limitations: list[str] = Field(default_factory=list)
+
+
+GeneratedTestStatus = Literal[
+    "proposed",
+    "approved",
+    "rejected",
+    "verifying",
+    "verified",
+    "verification_failed",
+    "blocked",
+]
+
+
+class GeneratedTestCreateRequest(StrictContractModel):
+    """Request grounded AI test generation for a baseline verification run."""
+
+    target_file_hint: Optional[str] = Field(default=None, max_length=500)
+
+
+class GeneratedTestDecisionRequest(StrictContractModel):
+    """Human approval or rejection bound to the exact generated test content digest."""
+
+    decision: Literal["approve", "reject"]
+    content_digest: str = Field(min_length=64, max_length=64)
+    decision_note: Optional[str] = Field(default=None, max_length=1000)
+
+
+class GeneratedTestResponse(StrictContractModel):
+    """Persisted AI-generated test proposal and sandbox verification state."""
+
+    test_id: UUID
+    baseline_run_id: UUID
+    baseline_commit_sha: CommitSha
+    framework: str
+    target_file_path: str
+    test_file_path: str
+    target_behavior: str
+    rationale: str
+    test_code: str
+    content_digest: str
+    source_references: list[str] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+    provider: str
+    model: Optional[str] = None
+    status: GeneratedTestStatus
+    decision_note: Optional[str] = None
+    decided_by_user_id: Optional[UUID] = None
+    decided_at: Optional[datetime] = None
+    candidate_run_id: Optional[UUID] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class GeneratedTestListResponse(StrictContractModel):
+    """List of generated tests for a verification run."""
+
+    run_id: UUID
+    items: list[GeneratedTestResponse]
+    total: int = Field(ge=0)
+
+
+FlakyClassification = Literal[
+    "suspected_flaky",
+    "consistently_failing",
+    "infrastructure_error",
+    "stable_passing",
+    "insufficient_sample",
+]
+
+
+class TestObservationHistoryItem(StrictContractModel):
+    """Single observed test outcome from a verification run."""
+
+    run_id: UUID
+    commit_sha: CommitSha
+    environment_key: str
+    outcome: str
+    observed_at: datetime
+
+
+class FlakyTestSummary(StrictContractModel):
+    """Deterministic history-based test stability classification."""
+
+    repo_url: str
+    test_nodeid: str
+    classification: FlakyClassification
+    sample_size: int = Field(ge=1)
+    passed_count: int = Field(ge=0)
+    failed_count: int = Field(ge=0)
+    error_count: int = Field(ge=0)
+    failure_rate: float = Field(ge=0.0, le=1.0)
+    confidence: Literal["high", "medium", "low"]
+    comparable_environments: int = Field(ge=1)
+    comparable_commits: int = Field(ge=1)
+    limitations: list[str] = Field(default_factory=list)
+    history: list[TestObservationHistoryItem] = Field(default_factory=list)
+
+
+class FlakyTestListResponse(StrictContractModel):
+    """Flaky test detection results across comparable verification runs."""
+
+    items: list[FlakyTestSummary]
+    total: int = Field(ge=0)
