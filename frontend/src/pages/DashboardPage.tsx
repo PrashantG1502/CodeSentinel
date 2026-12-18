@@ -103,18 +103,36 @@ export function DashboardPage() {
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 
   const loadAbortRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef(0);
   const listFiltersChangedRef = useRef(false);
+  const latestQueryRef = useRef({
+    offset,
+    jobStatusFilter,
+    testOutcomeFilter,
+  });
+  latestQueryRef.current = {
+    offset,
+    jobStatusFilter,
+    testOutcomeFilter,
+  };
 
   const loadDashboard = useCallback(async () => {
     loadAbortRef.current?.abort();
     const controller = new AbortController();
     loadAbortRef.current = controller;
+    const requestSeq = ++requestSeqRef.current;
+
+    const {
+      offset: currentOffset,
+      jobStatusFilter: currentJobStatus,
+      testOutcomeFilter: currentTestOutcome,
+    } = latestQueryRef.current;
 
     setLoading(true);
     setLoadError(null);
     try {
       const healthResp = await fetchHealth(controller.signal);
-      if (controller.signal.aborted) {
+      if (controller.signal.aborted || requestSeq !== requestSeqRef.current) {
         return;
       }
       setHealth(healthResp);
@@ -123,13 +141,13 @@ export function DashboardPage() {
         const listResp = await listRuns(
           {
             limit: PAGE_LIMIT,
-            offset,
-            jobStatus: jobStatusFilter === 'all' ? '' : jobStatusFilter,
-            testOutcome: testOutcomeFilter === 'all' ? '' : testOutcomeFilter,
+            offset: currentOffset,
+            jobStatus: currentJobStatus === 'all' ? '' : currentJobStatus,
+            testOutcome: currentTestOutcome === 'all' ? '' : currentTestOutcome,
           },
           controller.signal,
         );
-        if (controller.signal.aborted) {
+        if (controller.signal.aborted || requestSeq !== requestSeqRef.current) {
           return;
         }
         const items = Array.isArray(listResp?.items) ? listResp.items : [];
@@ -162,7 +180,7 @@ export function DashboardPage() {
       const settled = await Promise.allSettled(
         runIds.map((id) => getRunStatus(id, controller.signal)),
       );
-      if (controller.signal.aborted) {
+      if (controller.signal.aborted || requestSeq !== requestSeqRef.current) {
         return;
       }
 
@@ -192,6 +210,7 @@ export function DashboardPage() {
     } catch (err) {
       if (
         controller.signal.aborted ||
+        requestSeq !== requestSeqRef.current ||
         (isApiError(err) && err.kind === 'aborted') ||
         (err instanceof DOMException && err.name === 'AbortError')
       ) {
@@ -202,7 +221,7 @@ export function DashboardPage() {
       setHydrationFailures([]);
       setLoadError(err);
     } finally {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && requestSeq === requestSeqRef.current) {
         setLoading(false);
       }
     }
@@ -212,6 +231,7 @@ export function DashboardPage() {
     loadAbortRef.current?.abort();
     const controller = new AbortController();
     loadAbortRef.current = controller;
+    const requestSeq = ++requestSeqRef.current;
 
     setLoading(true);
     setLoadError(null);
@@ -225,7 +245,7 @@ export function DashboardPage() {
         },
         controller.signal,
       );
-      if (controller.signal.aborted) {
+      if (controller.signal.aborted || requestSeq !== requestSeqRef.current) {
         return;
       }
       const items = Array.isArray(listResp?.items) ? listResp.items : [];
@@ -235,6 +255,7 @@ export function DashboardPage() {
     } catch (err) {
       if (
         controller.signal.aborted ||
+        requestSeq !== requestSeqRef.current ||
         (isApiError(err) && err.kind === 'aborted') ||
         (err instanceof DOMException && err.name === 'AbortError')
       ) {
@@ -242,7 +263,7 @@ export function DashboardPage() {
       }
       setLoadError(err);
     } finally {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && requestSeq === requestSeqRef.current) {
         setLoading(false);
       }
     }

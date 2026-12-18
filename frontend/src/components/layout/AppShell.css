@@ -211,12 +211,14 @@
     left: 0;
     bottom: 0;
     z-index: 40;
+    visibility: hidden;
     transform: translateX(-100%);
-    transition: transform var(--transition-fast);
+    transition: transform var(--transition-fast), visibility var(--transition-fast);
     box-shadow: var(--shadow-drawer);
   }
 
   .cs-sidebar.cs-sidebar--open {
+    visibility: visible;
     transform: translateX(0);
   }
 

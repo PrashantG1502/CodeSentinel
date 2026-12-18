@@ -24,6 +24,9 @@ interface FindingDetailModalProps {
   ) => Promise<void>;
 }
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 export function FindingDetailModal({
   finding,
   onClose,
@@ -32,14 +35,83 @@ export function FindingDetailModal({
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [updateError, setUpdateError] = useState<unknown>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
   const backdropPointerDownRef = useRef(false);
+  const activeFindingKeyRef = useRef<string | null>(null);
+
+  const findingKey = finding
+    ? `${finding.finding_id ?? finding.rule_id}:${finding.file_path}:${finding.line ?? ""}`
+    : null;
+
+  useEffect(() => {
+    if (finding) {
+      if (!wasOpenRef.current) {
+        previousFocusRef.current =
+          document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+        wasOpenRef.current = true;
+        if (closeButtonRef.current) {
+          closeButtonRef.current.focus();
+        } else {
+          dialogRef.current?.focus();
+        }
+      }
+      if (activeFindingKeyRef.current !== findingKey) {
+        activeFindingKeyRef.current = findingKey;
+        setNote(isPersisted(finding) ? (finding.resolution_note ?? "") : "");
+        setUpdateError(null);
+      }
+    } else if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      activeFindingKeyRef.current = null;
+      const trigger = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (trigger && trigger.isConnected) {
+        trigger.focus();
+      }
+    }
+  }, [finding, findingKey]);
 
   useEffect(() => {
     if (!finding) return;
-    setNote(isPersisted(finding) ? (finding.resolution_note ?? "") : "");
-    setUpdateError(null);
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+
+      if (event.key === "Tab" && dialogRef.current) {
+        const focusable = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+        ).filter(
+          (el) => !el.hasAttribute("hidden") && el.getAttribute("aria-hidden") !== "true",
+        );
+
+        if (focusable.length === 0) {
+          event.preventDefault();
+          dialogRef.current.focus();
+          return;
+        }
+
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        const active = document.activeElement;
+
+        if (event.shiftKey) {
+          if (active === first || !dialogRef.current.contains(active)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !dialogRef.current.contains(active)) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -76,9 +148,7 @@ export function FindingDetailModal({
   return (
     <div
       className="modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="finding-modal-title"
+      role="presentation"
       onMouseDown={(event) => {
         backdropPointerDownRef.current = event.target === event.currentTarget;
       }}
@@ -89,7 +159,16 @@ export function FindingDetailModal({
         backdropPointerDownRef.current = false;
       }}
     >
-      <div className="modal-panel stack" onClick={(e) => e.stopPropagation()}>
+      <div
+        ref={dialogRef}
+        className="modal-panel stack"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="finding-modal-title"
+        aria-describedby="finding-modal-desc"
+        tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="row-between">
           <div className="row" style={{ flexWrap: "wrap" }}>
             <SeverityBadge severity={finding.severity} />
@@ -101,7 +180,13 @@ export function FindingDetailModal({
             ) : null}
             <span className="mono">{finding.rule_id}</span>
           </div>
-          <button type="button" className="btn btn-sm" onClick={onClose}>
+          <button
+            ref={closeButtonRef}
+            type="button"
+            className="btn btn-sm"
+            aria-label="Close finding details"
+            onClick={onClose}
+          >
             Close
           </button>
         </div>
@@ -110,6 +195,7 @@ export function FindingDetailModal({
           {finding.title}
         </h2>
 
+        <div id="finding-modal-desc" className="stack">
         <div className="help-text mono">
           Location: {location}
           {finding.category ? ` · Category: ${finding.category}` : ""}
@@ -202,6 +288,7 @@ export function FindingDetailModal({
             </div>
           </div>
         ) : null}
+        </div>
       </div>
     </div>
   );

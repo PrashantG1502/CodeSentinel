@@ -321,6 +321,13 @@ describe("Phase 15 Full-Stack Frontend Integration", () => {
     const inspectButtons = screen.getAllByRole("button", { name: /Inspect/i });
     await user.click(inspectButtons[0]);
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+    const closeBtn = screen.getByRole("button", { name: /Close finding details/i });
+    expect(closeBtn).toHaveFocus();
+
+    // Shift+Tab from first focusable element inside modal wraps to last focusable element
+    await user.tab({ shift: true });
+    expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(closeBtn);
 
     await user.type(
       screen.getByLabelText(/Resolution Note/i),
@@ -329,6 +336,11 @@ describe("Phase 15 Full-Stack Frontend Integration", () => {
     await user.click(screen.getByRole("button", { name: /Accept Fix/i }));
     const dialog = screen.getByRole("dialog");
     expect(await within(dialog).findByText(/status: accepted/i)).toBeInTheDocument();
+
+    // Escape closes modal and restores focus to the triggering Inspect button
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(inspectButtons[0]).toHaveFocus();
   });
 
   it("renders honest auth provider status, signed-in profile, and 401/429 error guidance", async () => {

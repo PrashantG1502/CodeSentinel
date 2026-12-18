@@ -113,4 +113,43 @@ describe("Frontend API Client", () => {
     expect(buildApiUrl("/health")).toBe("/health");
     vi.unstubAllEnvs();
   });
+
+  it("throws INVALID_RESPONSE on malformed 2xx JSON", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response("{not valid json", {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+
+    await expect(fetchHealth()).rejects.toMatchObject({
+      name: "CodeSentinelApiError",
+      code: "INVALID_RESPONSE",
+      kind: "invalid_response",
+    });
+  });
+
+  it("aborts hung requests with TIMEOUT after configured requestTimeoutMs", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(globalThis, "fetch").mockImplementationOnce((_input, init) => {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("The operation was aborted", "AbortError"));
+          });
+        });
+      });
+
+      const pending = fetchHealth();
+      const expectation = expect(pending).rejects.toMatchObject({
+        name: "CodeSentinelApiError",
+        code: "TIMEOUT",
+        kind: "timeout",
+      });
+      await vi.advanceTimersByTimeAsync(15000);
+      await expectation;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

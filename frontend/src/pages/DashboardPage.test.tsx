@@ -526,4 +526,121 @@ describe('DashboardPage (/)', () => {
       await screen.findByText('No verification runs tracked in this session'),
     ).toBeInTheDocument();
   });
+
+  it('preserves active filters and pagination offset on Refresh', async () => {
+    const requestedUrls: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith('/health')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ status: 'ok', database: 'ok' }), {
+            status: 200,
+          }),
+        );
+      }
+      if (url.includes('/api/v1/auth/providers')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              auth_required: false,
+              providers: { google: false, github: false },
+              session_authenticated: false,
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.includes('/api/v1/runs')) {
+        requestedUrls.push(url);
+        const parsed = new URL(url, 'http://localhost');
+        const jobStatus = parsed.searchParams.get('job_status') ?? '';
+        const testOutcome = parsed.searchParams.get('test_outcome') ?? '';
+        const offset = Number(parsed.searchParams.get('offset') ?? '0');
+
+        const repoUrl =
+          jobStatus === 'failed' && testOutcome === 'error'
+            ? 'https://github.com/org/filtered-both'
+            : jobStatus === 'failed'
+              ? 'https://github.com/org/filtered-job'
+              : testOutcome === 'passed'
+                ? 'https://github.com/org/filtered-outcome'
+                : offset === 10
+                  ? 'https://github.com/org/page-two'
+                  : 'https://github.com/org/page-one';
+
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              items: [
+                makeRunStatus(offset === 10 ? RUN_2 : RUN_1, {
+                  repo_url: repoUrl,
+                  job_status: jobStatus || 'completed',
+                  test_outcome: testOutcome || 'failed',
+                }),
+              ],
+              total: offset === 10 || (!jobStatus && !testOutcome) ? 15 : 1,
+              limit: 10,
+              offset,
+              has_more: offset === 0 && !jobStatus && !testOutcome,
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 404 }));
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('https://github.com/org/page-one')).toBeInTheDocument();
+
+    // Advance to page 2 (offset=10) and click Refresh -> must keep offset=10
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByText('https://github.com/org/page-two')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('https://github.com/org/page-two')).toBeInTheDocument();
+    expect(requestedUrls[requestedUrls.length - 1]).toContain('offset=10');
+
+    // Filter by job_status=failed and click Refresh -> must preserve job_status=failed & offset=0
+    fireEvent.change(screen.getByLabelText('Filter runs by job status'), {
+      target: { value: 'failed' },
+    });
+    expect(await screen.findByText('https://github.com/org/filtered-job')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('https://github.com/org/filtered-job')).toBeInTheDocument();
+    expect(requestedUrls[requestedUrls.length - 1]).toContain('job_status=failed');
+    expect(requestedUrls[requestedUrls.length - 1]).toContain('offset=0');
+
+    // Filter by test_outcome=passed alone and click Refresh -> must preserve test_outcome=passed
+    fireEvent.change(screen.getByLabelText('Filter runs by job status'), {
+      target: { value: 'all' },
+    });
+    expect(await screen.findByText('https://github.com/org/page-one')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Filter runs by test outcome'), {
+      target: { value: 'passed' },
+    });
+    expect(await screen.findByText('https://github.com/org/filtered-outcome')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('https://github.com/org/filtered-outcome')).toBeInTheDocument();
+    expect(requestedUrls[requestedUrls.length - 1]).toContain('test_outcome=passed');
+
+    // Filter by both job_status=failed and test_outcome=error and click Refresh -> preserves both
+    fireEvent.change(screen.getByLabelText('Filter runs by job status'), {
+      target: { value: 'failed' },
+    });
+    expect(await screen.findByText('https://github.com/org/filtered-job')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Filter runs by test outcome'), {
+      target: { value: 'error' },
+    });
+    expect(await screen.findByText('https://github.com/org/filtered-both')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('https://github.com/org/filtered-both')).toBeInTheDocument();
+    expect(requestedUrls[requestedUrls.length - 1]).toContain('job_status=failed');
+    expect(requestedUrls[requestedUrls.length - 1]).toContain('test_outcome=error');
+  });
 });

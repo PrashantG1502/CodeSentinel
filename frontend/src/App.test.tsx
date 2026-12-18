@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from './App.tsx';
+import { ErrorBoundary } from './components/common/ErrorBoundary.tsx';
 
 function mockBaselineApi() {
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
@@ -128,5 +129,25 @@ describe('AppShell and integrated navigation', () => {
     fireEvent.click(closeBtn);
     expect(toggleButton).toHaveAttribute('aria-expanded', 'false');
     expect(toggleButton).toHaveFocus();
+  });
+
+  it('catches unexpected render errors in ErrorBoundary and renders ErrorState', () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    function Boom(): never {
+      throw new Error('Simulated UI crash');
+    }
+
+    render(
+      <ErrorBoundary>
+        <Boom />
+      </ErrorBoundary>,
+    );
+
+    expect(
+      screen.getByText(/Unexpected application error/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Simulated UI crash')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    consoleErrorSpy.mockRestore();
   });
 });

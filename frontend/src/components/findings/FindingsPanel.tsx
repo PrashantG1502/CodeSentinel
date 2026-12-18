@@ -6,6 +6,7 @@ import type {
   PersistedFinding,
 } from "../../types/contracts";
 import { SeverityBadge } from "../common/StatusBadge";
+import { sanitizeLogText } from "../../utils/safeText.ts";
 import { FindingDetailModal } from "./FindingDetailModal";
 
 const SEVERITY_OPTIONS: Array<FindingSeverity | "all"> = [
@@ -187,11 +188,11 @@ export function FindingsPanel({ findings, onUpdateStatus }: FindingsPanelProps) 
                         {finding.status}
                       </span>
                     ) : null}
-                    <strong>{finding.title}</strong>
-                    <span className="help-text mono">{finding.rule_id}</span>
+                    <strong>{sanitizeLogText(finding.title)}</strong>
+                    <span className="help-text mono">{sanitizeLogText(finding.rule_id)}</span>
                   </div>
                   <div className="help-text mono">
-                    {finding.file_path}
+                    {sanitizeLogText(finding.file_path)}
                     {finding.line !== null ? `:${finding.line}` : ""}
                   </div>
                 </div>
