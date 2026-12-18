@@ -36,6 +36,8 @@ import {
 } from "../domain/verification";
 import { usePolling } from "../hooks/usePolling";
 import { useRecentRuns } from "../hooks/useRecentRuns";
+import { useOptionalDemo } from "../demo/DemoContext";
+import { DEMO_AI_BY_RUN, DEMO_RESULTS_MAP } from "../demo/demoData";
 import type {
   FindingStatus,
   PersistedFinding,
@@ -67,8 +69,10 @@ interface RunDetailBundle {
 export function RunDetailPage() {
   const params = useParams();
   const runId = params.runId ?? params.id ?? "";
+  const demo = useOptionalDemo();
+  const isDemo = Boolean(demo?.isDemoMode);
   const { addRunId } = useRecentRuns();
-  const isValidRunId = UUID_RE.test(runId);
+  const isValidRunId = isDemo ? Boolean(runId) : UUID_RE.test(runId);
 
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<unknown>(null);
@@ -103,6 +107,25 @@ export function RunDetailPage() {
 
   const fetchRunBundle = useCallback(
     async (signal: AbortSignal): Promise<RunDetailBundle> => {
+      if (isDemo && demo) {
+        const status = demo.demoRunStatuses[runId];
+        if (!status) {
+          throw new CodeSentinelApiError({
+            status: 404,
+            code: "DEMO_RUN_NOT_FOUND",
+            message: `Sample run "${runId}" was not found in Demo Mode.`,
+          });
+        }
+        return {
+          status,
+          results: DEMO_RESULTS_MAP[runId] ?? null,
+          resultsError: null,
+          persistedFindings: demo.demoFindings.filter((f) => f.run_id === runId),
+          findingsError: null,
+          aiAnalysis: DEMO_AI_BY_RUN[runId] ?? null,
+          aiError: null,
+        };
+      }
       const status = await getRunStatus(runId, signal);
       if (!canHaveExecutionResults(status.job_status)) {
         return {
@@ -292,6 +315,11 @@ export function RunDetailPage() {
   }, [shouldPollPostTerminalAi, aiPollAttempts, runId, fetchEnrichment]);
 
   const handleCancel = async () => {
+    if (isDemo && demo && runId) {
+      demo.cancelDemoRun(runId);
+      refresh();
+      return;
+    }
     if (!isValidRunId || cancelling) {
       return;
     }
@@ -312,10 +340,20 @@ export function RunDetailPage() {
     nextStatus: FindingStatus,
     resolutionNote?: string
   ) => {
-    const updated = await updateFindingStatus(findingId, {
-      status: nextStatus,
-      resolution_note: resolutionNote,
-    });
+    const updated =
+      isDemo && demo
+        ? demo.updateDemoFinding(
+            findingId,
+            nextStatus,
+            (resolutionNote ?? "").trim() || null
+          )
+        : await updateFindingStatus(findingId, {
+            status: nextStatus,
+            resolution_note: resolutionNote,
+          });
+    if (!updated) {
+      return;
+    }
     setTriageFindingsOverride((prev) => {
       const base = prev ?? data?.persistedFindings ?? null;
       return base
@@ -399,6 +437,12 @@ export function RunDetailPage() {
               {cancelling ? "Cancelling..." : "Cancel Run"}
             </button>
           )}
+          <Link to={`/patch-review/${runId}`} className="cs-button">
+            Patch Review
+          </Link>
+          <Link to={`/impact/${runId}`} className="cs-button">
+            Impact View
+          </Link>
           <Link to="/run/new" className="cs-button">
             New Run
           </Link>

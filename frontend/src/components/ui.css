@@ -23,8 +23,10 @@
 
 .cs-card-title {
   margin: 0;
-  font-size: var(--text-base);
+  font-family: var(--font-serif);
+  font-size: 1.125rem;
   font-weight: 600;
+  letter-spacing: -0.015em;
   color: var(--text-primary);
   display: inline-flex;
   align-items: center;
@@ -104,7 +106,7 @@
 .cs-button--primary {
   background-color: var(--accent-primary);
   border-color: var(--accent-primary);
-  color: #ffffff;
+  color: var(--on-accent-primary);
 }
 
 .cs-button--primary:hover {
@@ -164,8 +166,8 @@
 .cs-log-pre {
   margin: 0;
   padding: var(--space-4);
-  background-color: #111318;
-  color: #eaeef4;
+  background-color: var(--bg-code);
+  color: var(--fg-code);
   border-radius: var(--radius-md);
   border: 1px solid var(--sidebar-border);
   font-family: var(--font-mono);

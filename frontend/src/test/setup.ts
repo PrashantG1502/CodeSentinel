@@ -59,5 +59,8 @@ afterEach(() => {
   if (typeof window !== 'undefined' && typeof window.localStorage?.clear === 'function') {
     window.localStorage.clear();
   }
+  if (typeof window !== 'undefined' && typeof window.sessionStorage?.clear === 'function') {
+    window.sessionStorage.clear();
+  }
   vi.restoreAllMocks();
 });

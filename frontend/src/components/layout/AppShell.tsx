@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  Activity,
   FolderGit2,
+  GitPullRequest,
   LayoutDashboard,
   Menu,
   PlayCircle,
@@ -8,9 +10,10 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { fetchAuthProviders, fetchCurrentUser } from '../../api/auth.ts';
 import { fetchHealth } from '../../api/runs.ts';
+import { useOptionalDemo } from '../../demo/DemoContext.tsx';
 import type { ThemePreference } from '../../hooks/useTheme.ts';
 import type { AuthenticatedUserResponse } from '../../types/contracts.ts';
 import './AppShell.css';
@@ -35,6 +38,8 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/', label: 'Dashboard', end: true, icon: LayoutDashboard },
   { to: '/run/new', label: 'New Verification', icon: PlayCircle },
   { to: '/repositories', label: 'Repositories', icon: FolderGit2 },
+  { to: '/patch-review', label: 'Patch Review', icon: GitPullRequest },
+  { to: '/impact', label: 'Impact View', icon: Activity },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
@@ -53,6 +58,8 @@ export function AppShell({
   const [apiHealthy, setApiHealthy] = useState<boolean | null>(null);
   const [currentUser, setCurrentUser] = useState<AuthenticatedUserResponse | null>(null);
   const location = useLocation();
+  const navigate = useNavigate();
+  const demo = useOptionalDemo();
 
   const mainRef = useRef<HTMLElement | null>(null);
   const sidebarRef = useRef<HTMLElement | null>(null);
@@ -247,6 +254,14 @@ export function AppShell({
               <Menu size={18} aria-hidden="true" />
             </button>
             <h1 className="cs-page-title">{pageTitle}</h1>
+            {demo?.isDemoMode ? (
+              <span
+                className="badge badge-warning"
+                title="Local sample workspace — no real mutations are sent"
+              >
+                DEMO MODE — SAMPLE DATA
+              </span>
+            ) : null}
             <span
               className={`badge ${
                 apiHealthy === null
@@ -267,6 +282,18 @@ export function AppShell({
 
           <div className="cs-header-actions">
             {headerActions}
+            {demo?.isDemoMode ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  demo.exitDemoMode();
+                  navigate('/signin');
+                }}
+              >
+                Exit Demo Mode
+              </button>
+            ) : null}
             {onCycleTheme && (
               <button
                 type="button"

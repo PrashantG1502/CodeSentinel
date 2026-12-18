@@ -1,7 +1,19 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
-import { App } from '../App.tsx';
+import { useTheme } from '../hooks/useTheme.ts';
+import { SettingsPage } from './SettingsPage.tsx';
+
+function SettingsHarness() {
+  const { preference, resolved, setPreference } = useTheme();
+  return (
+    <SettingsPage
+      themePreference={preference}
+      resolvedTheme={resolved}
+      onChangeTheme={setPreference}
+    />
+  );
+}
 
 describe('SettingsPage (/settings)', () => {
   it('switches themes cleanly and renders non-secret configuration without exposing secrets', async () => {
@@ -29,7 +41,7 @@ describe('SettingsPage (/settings)', () => {
 
     render(
       <MemoryRouter initialEntries={['/settings']}>
-        <App />
+        <SettingsHarness />
       </MemoryRouter>,
     );
 
@@ -109,7 +121,7 @@ describe('SettingsPage (/settings)', () => {
 
     render(
       <MemoryRouter initialEntries={['/settings']}>
-        <App />
+        <SettingsHarness />
       </MemoryRouter>,
     );
 
@@ -158,7 +170,7 @@ describe('SettingsPage (/settings)', () => {
 
     render(
       <MemoryRouter initialEntries={['/settings']}>
-        <App />
+        <SettingsHarness />
       </MemoryRouter>,
     );
 
