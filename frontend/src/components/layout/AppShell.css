@@ -5,6 +5,24 @@
   color: var(--text-primary);
 }
 
+.cs-skip-link {
+  position: absolute;
+  left: -9999px;
+  top: var(--space-3);
+  z-index: 60;
+  padding: 0.5rem 0.875rem;
+  border-radius: var(--radius-md);
+  background-color: var(--accent-primary);
+  color: #ffffff;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.cs-skip-link:focus,
+.cs-skip-link:focus-visible {
+  left: var(--space-3);
+}
+
 .cs-sidebar {
   width: var(--sidebar-width);
   flex-shrink: 0;

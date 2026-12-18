@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   Finding,
   FindingStatus,
   PersistedFinding,
 } from "../../types/contracts";
+import { sanitizeLogText } from "../../utils/safeText.ts";
 import { ErrorBanner } from "../common/ErrorBanner";
 import { SeverityBadge } from "../common/StatusBadge";
 
@@ -31,6 +32,7 @@ export function FindingDetailModal({
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [updateError, setUpdateError] = useState<unknown>(null);
+  const backdropPointerDownRef = useRef(false);
 
   const findingKey = finding
     ? (finding.finding_id ?? `${finding.rule_id}:${finding.file_path}:${finding.line ?? ""}`)
@@ -90,7 +92,15 @@ export function FindingDetailModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="finding-modal-title"
-      onClick={onClose}
+      onMouseDown={(event) => {
+        backdropPointerDownRef.current = event.target === event.currentTarget;
+      }}
+      onClick={(event) => {
+        if (backdropPointerDownRef.current && event.target === event.currentTarget) {
+          onClose();
+        }
+        backdropPointerDownRef.current = false;
+      }}
     >
       <div className="modal-panel stack" onClick={(e) => e.stopPropagation()}>
         <div className="row-between">
@@ -127,14 +137,14 @@ export function FindingDetailModal({
 
         <div>
           <strong>Details</strong>
-          <p style={{ margin: "0.35rem 0 0 0" }}>{finding.message}</p>
+          <p style={{ margin: "0.35rem 0 0 0" }}>{sanitizeLogText(finding.message)}</p>
         </div>
 
         {finding.snippet ? (
           <div>
             <strong>Code Snippet</strong>
             <pre className="code-block" style={{ marginTop: "0.35rem" }}>
-              {finding.snippet}
+              {sanitizeLogText(finding.snippet)}
             </pre>
           </div>
         ) : null}
@@ -142,7 +152,7 @@ export function FindingDetailModal({
         {finding.suggestion ? (
           <div>
             <strong>Suggested Remediation</strong>
-            <p style={{ margin: "0.35rem 0 0 0" }}>{finding.suggestion}</p>
+            <p style={{ margin: "0.35rem 0 0 0" }}>{sanitizeLogText(finding.suggestion)}</p>
           </div>
         ) : null}
 

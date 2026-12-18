@@ -24,21 +24,51 @@ describe('Reusable state components', () => {
     expect(screen.getByRole('button', { name: 'Action' })).toBeInTheDocument();
   });
 
-  it('renders ErrorState and triggers retry callback', () => {
+  it('renders ErrorState and triggers retry callback unless disabled', () => {
     const onRetry = vi.fn();
-    render(<ErrorState description="Backend unreachable" onRetry={onRetry} />);
+    const { rerender } = render(
+      <ErrorState description="Backend unreachable" onRetry={onRetry} />,
+    );
 
     expect(screen.getByRole('alert')).toHaveTextContent('Backend unreachable');
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    const enabledBtn = screen.getByRole('button', { name: 'Retry' });
+    expect(enabledBtn).toBeEnabled();
+    fireEvent.click(enabledBtn);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ErrorState
+        description="Backend unreachable"
+        onRetry={onRetry}
+        retryDisabled
+      />,
+    );
+    const disabledBtn = screen.getByRole('button', { name: 'Retrying...' });
+    expect(disabledBtn).toBeDisabled();
+    expect(disabledBtn).toHaveAttribute('aria-busy', 'true');
+    fireEvent.click(disabledBtn);
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
-  it('renders DisconnectedState and triggers recheck callback', () => {
+  it('renders DisconnectedState and triggers recheck callback unless disabled', () => {
     const onRetry = vi.fn();
-    render(<DisconnectedState onRetry={onRetry} />);
+    const { rerender } = render(<DisconnectedState onRetry={onRetry} />);
 
-    expect(screen.getByRole('alert')).toHaveTextContent('Local verification runner disconnected');
-    fireEvent.click(screen.getByRole('button', { name: 'Recheck connection' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Local verification runner disconnected',
+    );
+    const enabledBtn = screen.getByRole('button', { name: 'Recheck connection' });
+    expect(enabledBtn).toBeEnabled();
+    fireEvent.click(enabledBtn);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    rerender(<DisconnectedState onRetry={onRetry} retryDisabled />);
+    const disabledBtn = screen.getByRole('button', {
+      name: 'Rechecking connection...',
+    });
+    expect(disabledBtn).toBeDisabled();
+    expect(disabledBtn).toHaveAttribute('aria-busy', 'true');
+    fireEvent.click(disabledBtn);
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 

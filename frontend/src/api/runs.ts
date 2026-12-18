@@ -1,4 +1,4 @@
-import { requestJson } from "./client";
+import { requestJson } from "./client.ts";
 import type {
   FindingSeverity,
   FindingStatus,
@@ -15,7 +15,7 @@ import type {
   RunResultsResponse,
   RunStatusResponse,
   TestOutcome,
-} from "../types/contracts";
+} from "../types/contracts.ts";
 
 export interface ListRunsParams {
   limit?: number;
@@ -32,11 +32,21 @@ export interface ListRunFindingsParams {
   includeAi?: boolean;
 }
 
-export function fetchHealth(): Promise<HealthResponse> {
-  return requestJson<HealthResponse>("/health", { method: "GET" });
+function withSignal(
+  init: RequestInit,
+  signal?: AbortSignal,
+): RequestInit {
+  return signal ? { ...init, signal } : init;
 }
 
-export function listRuns(params: ListRunsParams = {}): Promise<RunListResponse> {
+export function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
+  return requestJson<HealthResponse>("/health", withSignal({ method: "GET" }, signal));
+}
+
+export function listRuns(
+  params: ListRunsParams = {},
+  signal?: AbortSignal,
+): Promise<RunListResponse> {
   const search = new URLSearchParams();
   if (params.limit !== undefined) search.set("limit", String(params.limit));
   if (params.offset !== undefined) search.set("offset", String(params.offset));
@@ -45,70 +55,99 @@ export function listRuns(params: ListRunsParams = {}): Promise<RunListResponse> 
   if (params.repoUrl?.trim()) search.set("repo_url", params.repoUrl.trim());
   if (params.commitSha?.trim()) search.set("commit_sha", params.commitSha.trim());
   const qs = search.toString();
-  return requestJson<RunListResponse>(`/api/v1/runs${qs ? `?${qs}` : ""}`, {
-    method: "GET",
-  });
-}
-
-export function createRun(payload: RunCreateRequest): Promise<RunCreateResponse> {
-  return requestJson<RunCreateResponse>("/api/v1/runs", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
-export function getRunStatus(runId: string): Promise<RunStatusResponse> {
-  return requestJson<RunStatusResponse>(
-    `/api/v1/runs/${encodeURIComponent(runId)}`,
-    { method: "GET" }
+  return requestJson<RunListResponse>(
+    `/api/v1/runs${qs ? `?${qs}` : ""}`,
+    withSignal({ method: "GET" }, signal),
   );
 }
 
-export function getRunResults(runId: string): Promise<RunResultsResponse> {
+export function createRun(
+  payload: RunCreateRequest,
+  signal?: AbortSignal,
+): Promise<RunCreateResponse> {
+  return requestJson<RunCreateResponse>(
+    "/api/v1/runs",
+    withSignal(
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      signal,
+    ),
+  );
+}
+
+export function getRunStatus(
+  runId: string,
+  signal?: AbortSignal,
+): Promise<RunStatusResponse> {
+  return requestJson<RunStatusResponse>(
+    `/api/v1/runs/${encodeURIComponent(runId)}`,
+    withSignal({ method: "GET" }, signal),
+  );
+}
+
+export function getRunResults(
+  runId: string,
+  signal?: AbortSignal,
+): Promise<RunResultsResponse> {
   return requestJson<RunResultsResponse>(
     `/api/v1/runs/${encodeURIComponent(runId)}/results`,
-    { method: "GET" }
+    withSignal({ method: "GET" }, signal),
   );
 }
 
 export function getRunFindings(
   runId: string,
-  params: ListRunFindingsParams = {}
+  params: ListRunFindingsParams = {},
+  signal?: AbortSignal,
 ): Promise<RunFindingsListResponse> {
   const search = new URLSearchParams();
   if (params.status) search.set("status", params.status);
   if (params.severity) search.set("severity", params.severity);
-  if (params.includeAi !== undefined) search.set("include_ai", String(params.includeAi));
+  if (params.includeAi !== undefined) {
+    search.set("include_ai", String(params.includeAi));
+  }
   const qs = search.toString();
   return requestJson<RunFindingsListResponse>(
     `/api/v1/runs/${encodeURIComponent(runId)}/findings${qs ? `?${qs}` : ""}`,
-    { method: "GET" }
+    withSignal({ method: "GET" }, signal),
   );
 }
 
 export function updateFindingStatus(
   findingId: string,
-  payload: FindingUpdateRequest
+  payload: FindingUpdateRequest,
+  signal?: AbortSignal,
 ): Promise<PersistedFinding> {
   return requestJson<PersistedFinding>(
     `/api/v1/findings/${encodeURIComponent(findingId)}`,
-    {
-      method: "PATCH",
-      body: JSON.stringify(payload),
-    }
+    withSignal(
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      },
+      signal,
+    ),
   );
 }
 
-export function getRunAiAnalysis(runId: string): Promise<RunAiAnalysisResponse> {
+export function getRunAiAnalysis(
+  runId: string,
+  signal?: AbortSignal,
+): Promise<RunAiAnalysisResponse> {
   return requestJson<RunAiAnalysisResponse>(
     `/api/v1/runs/${encodeURIComponent(runId)}/ai-analysis`,
-    { method: "GET" }
+    withSignal({ method: "GET" }, signal),
   );
 }
 
-export function cancelRun(runId: string): Promise<RunCancelResponse> {
+export function cancelRun(
+  runId: string,
+  signal?: AbortSignal,
+): Promise<RunCancelResponse> {
   return requestJson<RunCancelResponse>(
     `/api/v1/runs/${encodeURIComponent(runId)}/cancel`,
-    { method: "POST" }
+    withSignal({ method: "POST" }, signal),
   );
 }

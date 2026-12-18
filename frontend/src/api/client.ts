@@ -69,6 +69,20 @@ export class CodeSentinelApiError extends Error {
     this.requestId = params.requestId;
     this.retryAfterSeconds = params.retryAfterSeconds;
   }
+
+  get statusCode(): number | undefined {
+    return this.status > 0 ? this.status : undefined;
+  }
+
+  get kind(): "network_unavailable" | "http_error" | "aborted" {
+    if (this.code === "ABORTED") {
+      return "aborted";
+    }
+    if (this.status === 0 || this.code === "NETWORK_ERROR") {
+      return "network_unavailable";
+    }
+    return "http_error";
+  }
 }
 
 function isApiErrorEnvelope(value: unknown): value is ApiErrorEnvelope {
@@ -105,6 +119,16 @@ export async function requestJson<T>(
       credentials: init.credentials ?? "include",
     });
   } catch (err) {
+    if (
+      init.signal?.aborted ||
+      (err instanceof DOMException && err.name === "AbortError")
+    ) {
+      throw new CodeSentinelApiError({
+        status: 0,
+        code: "ABORTED",
+        message: "Request was cancelled.",
+      });
+    }
     throw new CodeSentinelApiError({
       status: 0,
       code: "NETWORK_ERROR",

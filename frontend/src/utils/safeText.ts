@@ -1,6 +1,6 @@
 import type { BoundedLogOutput } from '../domain/verification.ts';
 
-const ANSI_ESCAPE_PATTERN = /\u001b\[[0-9;]*[a-zA-Z]/g;
+const ANSI_ESCAPE_PATTERN = /\u001b\[[0-9;?]*[a-zA-Z]/g;
 const CONTROL_CHAR_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
 
 export const DEFAULT_MAX_LOG_LINES = 500;

@@ -201,7 +201,7 @@ describe("GitHub Integration Repositories Workflow (/repositories)", () => {
 
     expect(await screen.findByText("octo-org/private-app")).toBeInTheDocument();
     expect(screen.getByText("@octo-dev")).toBeInTheDocument();
-    expect(screen.getByText("private")).toBeInTheDocument();
+    expect(screen.getByText("Private")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Inspect & Verify" }));
     expect(await screen.findByRole("button", { name: "app.py" })).toBeInTheDocument();
@@ -301,7 +301,7 @@ describe("GitHub Integration Repositories Workflow (/repositories)", () => {
       window.dispatchEvent(new Event("codesentinel:auth-changed"));
     });
     expect(
-      await screen.findByRole("button", { name: "Authorize GitHub Repositories" })
+      await screen.findByRole("button", { name: "Connect GitHub" })
     ).toBeInTheDocument();
   });
 });

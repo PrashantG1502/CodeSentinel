@@ -302,10 +302,10 @@ export interface GitHubSourceRetrievalResponse {
 export interface GitHubRunCreateRequest {
   owner: string;
   repo: string;
-  commit_sha?: string;
-  branch?: string;
+  commit_sha?: string | null;
+  branch?: string | null;
   checks_requested?: string[];
   timeout_seconds?: number;
-  workspace_id?: string;
-  idempotency_key?: string;
+  workspace_id?: string | null;
+  idempotency_key?: string | null;
 }
