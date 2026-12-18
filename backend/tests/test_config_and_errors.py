@@ -18,6 +18,7 @@ from app.core.config import (
     normalize_postgres_url,
     redact_database_url,
     resolve_root_env_file,
+    validate_startup_configuration,
 )
 from app.core.logging import sanitize_log_text
 from app.main import create_app
@@ -277,3 +278,44 @@ def test_postgres_only_suite_does_not_claim_postgres_on_sqlite(test_db_context) 
     else:
         assert test_db_context["mode"] == "postgres"
         assert test_db_context["url"].startswith("postgresql+psycopg://")
+
+
+def _valid_prod_settings(**overrides: object) -> Settings:
+    base: dict[str, object] = {
+        "ENVIRONMENT": "production",
+        "DATABASE_URL": "postgresql+psycopg://prod_user:prod_pw@db.example.com:5432/codesentinel",
+        "JWT_SECRET": "prod-jwt-signing-secret-with-32-plus-chars",
+        "RUNNER_AUTH_TOKEN": "prod-runner-auth-token-with-32-plus-chars",
+        "GITHUB_TOKEN_ENCRYPTION_KEY": "prod-github-encryption-key-with-32-plus-chars",
+        "CORS_ORIGINS": "https://app.codesentinel.example",
+        "FRONTEND_BASE_URL": "https://app.codesentinel.example",
+        "OAUTH_REDIRECT_BASE_URL": "https://api.codesentinel.example",
+    }
+    base.update(overrides)
+    return Settings(_env_file=None, **base)
+
+
+def test_production_startup_validation_passes_with_valid_settings() -> None:
+    validate_startup_configuration(_valid_prod_settings())
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_match"),
+    [
+        ({"DATABASE_URL": ""}, "DATABASE_URL"),
+        ({"JWT_SECRET": "short", "SESSION_SECRET": ""}, "JWT_SECRET / SESSION_SECRET"),
+        ({"JWT_SECRET": "changeme-replace-with-a-real-secret-value"}, "placeholder"),
+        ({"RUNNER_AUTH_TOKEN": "short"}, "RUNNER_AUTH_TOKEN"),
+        ({"GITHUB_TOKEN_ENCRYPTION_KEY": ""}, "GITHUB_TOKEN_ENCRYPTION_KEY"),
+        ({"CORS_ORIGINS": "*"}, "CORS_ORIGINS"),
+        ({"FRONTEND_BASE_URL": "http://app.codesentinel.example"}, "FRONTEND_BASE_URL"),
+        ({"OAUTH_REDIRECT_BASE_URL": "http://api.codesentinel.example"}, "OAUTH_REDIRECT_BASE_URL"),
+    ],
+)
+def test_production_startup_validation_fails_fast(
+    overrides: dict[str, object],
+    expected_match: str,
+) -> None:
+    settings = _valid_prod_settings(**overrides)
+    with pytest.raises(ConfigurationError, match=expected_match):
+        validate_startup_configuration(settings)

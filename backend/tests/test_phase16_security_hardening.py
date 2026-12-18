@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -13,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.api.v1.auth import _safe_redirect_target
+from app.core.config import ConfigurationError, Settings, validate_startup_configuration
 from app.core.errors import ServiceUnavailableError, UnauthorizedError
 from app.core.logging import sanitize_log_text
 from app.core.rate_limit import InMemoryRateLimiter
@@ -139,6 +141,10 @@ def test_rate_limiter_bounds_tracked_keys_and_security_headers_attached(client: 
     assert resp.headers.get("X-Content-Type-Options") == "nosniff"
     assert resp.headers.get("X-Frame-Options") == "DENY"
     assert resp.headers.get("Cache-Control") == "no-store"
+    csp = resp.headers.get("Content-Security-Policy", "")
+    assert "default-src 'none'" in csp
+    assert "frame-ancestors 'none'" in csp
+    assert "unsafe-eval" not in csp
 
 
 def test_log_sanitization_strips_tokens_and_crlf() -> None:
@@ -154,3 +160,79 @@ def test_log_sanitization_strips_tokens_and_crlf() -> None:
     assert "\r" not in cleaned
     assert "\n" not in cleaned
     assert "[REDACTED]" in cleaned
+
+
+def test_rate_limiter_threshold_window_reset_and_key_isolation() -> None:
+    """Rate limiter enforces thresholds, resets after window, and isolates keys."""
+    limiter = InMemoryRateLimiter(max_requests=2, window_seconds=10)
+
+    d1 = limiter.check("ip:1.1.1.1", now=100.0)
+    d2 = limiter.check("ip:1.1.1.1", now=101.0)
+    d3 = limiter.check("ip:1.1.1.1", now=102.0)
+    assert d1.allowed is True and d1.remaining == 1
+    assert d2.allowed is True and d2.remaining == 0
+    assert d3.allowed is False and d3.retry_after_seconds >= 1
+
+    # Key isolation: another key still has full quota
+    other = limiter.check("ip:2.2.2.2", now=102.0)
+    assert other.allowed is True and other.remaining == 1
+
+    # Window reset after 10s
+    after_reset = limiter.check("ip:1.1.1.1", now=111.5)
+    assert after_reset.allowed is True
+
+
+def test_oauth_state_expiry_and_concurrent_single_use_consumption() -> None:
+    """Expired OAuth states are rejected and concurrent consumption succeeds at most once."""
+    expired_payload = _b64(
+        json.dumps(
+            {
+                "provider": "google",
+                "nonce": "expired-nonce-1",
+                "exp": int((datetime.now(timezone.utc) - timedelta(seconds=10)).timestamp()),
+            }
+        ).encode("utf-8")
+    )
+    sig = _b64(
+        hmac.new(
+            JWT_TEST_SECRET.encode("utf-8"),
+            expired_payload.encode("ascii"),
+            hashlib.sha256,
+        ).digest()
+    )
+    with pytest.raises(UnauthorizedError, match="expired"):
+        verify_oauth_state(
+            secret=JWT_TEST_SECRET,
+            state=f"{expired_payload}.{sig}",
+            provider="google",
+        )
+
+    state = sign_oauth_state(secret=JWT_TEST_SECRET, provider="github")
+
+    def _consume() -> str:
+        try:
+            verify_oauth_state(secret=JWT_TEST_SECRET, state=state, provider="github")
+            return "ok"
+        except UnauthorizedError:
+            return "rejected"
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        outcomes = list(pool.map(lambda _: _consume(), range(8)))
+
+    assert outcomes.count("ok") == 1
+    assert outcomes.count("rejected") == 7
+
+
+def test_single_worker_guard_rejects_multi_worker_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Multi-worker env settings fail fast because rate limit & OAuth state are in-memory."""
+    monkeypatch.setenv("WEB_CONCURRENCY", "2")
+    settings = Settings(
+        _env_file=None,
+        ENVIRONMENT="development",
+        DATABASE_URL="postgresql+psycopg://postgres:unused@127.0.0.1:5432/unused",
+        RUNNER_AUTH_TOKEN="test-runner-token-0123456789",
+    )
+    with pytest.raises(ConfigurationError, match="WEB_CONCURRENCY=2 is unsupported"):
+        validate_startup_configuration(settings)

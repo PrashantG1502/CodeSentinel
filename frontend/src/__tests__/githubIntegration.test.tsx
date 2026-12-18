@@ -59,7 +59,11 @@ describe("GitHub Integration Repositories Workflow (/repositories)", () => {
           { status: 200 }
         );
       }
-      if (url.includes("/api/v1/github/repositories?")) {
+      if (
+        url.includes("/api/v1/github/repositories") &&
+        !url.includes("/branches") &&
+        !url.includes("/source")
+      ) {
         return new Response(
           JSON.stringify({
             items: [
@@ -303,5 +307,175 @@ describe("GitHub Integration Repositories Workflow (/repositories)", () => {
     expect(
       await screen.findByRole("button", { name: "Connect GitHub" })
     ).toBeInTheDocument();
+  });
+
+  it("ignores stale branch and source responses when switching repositories quickly", async () => {
+    let resolveAlphaBranches!: (res: Response) => void;
+    let alphaSignalAborted = false;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/health")) {
+        return new Response(JSON.stringify({ status: "ok", database: "ok" }), {
+          status: 200,
+        });
+      }
+      if (url.endsWith("/api/v1/auth/providers")) {
+        return new Response(
+          JSON.stringify({
+            session_authenticated: true,
+            auth_required: true,
+            providers: [{ id: "google", name: "Google", enabled: true }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/api/v1/github/status")) {
+        return new Response(
+          JSON.stringify({
+            oauth_configured: true,
+            connected: true,
+            github_login: "octocat",
+            github_user_id: 1,
+            scopes: ["repo"],
+            updated_at: "2026-12-14T18:00:00Z",
+          }),
+          { status: 200 }
+        );
+      }
+      if (
+        url.includes("/api/v1/github/repositories") &&
+        !url.includes("/branches") &&
+        !url.includes("/source")
+      ) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: 101,
+                name: "repo-alpha",
+                full_name: "octocat/repo-alpha",
+                owner: "octocat",
+                private: false,
+                default_branch: "main",
+                html_url: "https://github.com/octocat/repo-alpha",
+                description: "First repo",
+                updated_at: "2026-12-14T18:00:00Z",
+              },
+              {
+                id: 102,
+                name: "repo-beta",
+                full_name: "octocat/repo-beta",
+                owner: "octocat",
+                private: false,
+                default_branch: "main",
+                html_url: "https://github.com/octocat/repo-beta",
+                description: "Second repo",
+                updated_at: "2026-12-14T18:00:00Z",
+              },
+            ],
+            page: 1,
+            per_page: 20,
+            has_next: false,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/octocat/repo-alpha/branches")) {
+        init?.signal?.addEventListener("abort", () => {
+          alphaSignalAborted = true;
+        });
+        return new Promise<Response>((resolve) => {
+          resolveAlphaBranches = resolve;
+        });
+      }
+      if (url.includes("/octocat/repo-beta/branches")) {
+        return new Response(
+          JSON.stringify({
+            owner: "octocat",
+            repo: "repo-beta",
+            default_branch: "beta-branch",
+            items: [
+              {
+                name: "beta-branch",
+                commit_sha: "b".repeat(40),
+                protected: false,
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/octocat/repo-beta/source")) {
+        return new Response(
+          JSON.stringify({
+            owner: "octocat",
+            repo: "repo-beta",
+            ref: "beta-branch",
+            commit_sha: "b".repeat(40),
+            path: "",
+            kind: "tree",
+            entries: [
+              {
+                name: "beta-file.ts",
+                path: "beta-file.ts",
+                type: "file",
+                size: 120,
+                sha: "c".repeat(40),
+              },
+            ],
+            content: null,
+            encoding: null,
+            size: null,
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/repositories"]}>
+        <Routes>
+          <Route path="*" element={<AppRoutes />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    const inspectButtons = await screen.findAllByRole("button", {
+      name: /Inspect & Verify/i,
+    });
+    expect(inspectButtons).toHaveLength(2);
+
+    await user.click(inspectButtons[0]);
+    await user.click(inspectButtons[1]);
+
+    expect(await screen.findByText("beta-file.ts")).toBeInTheDocument();
+    expect(alphaSignalAborted).toBe(true);
+
+    // Even if the stale alpha response resolves late, it must not overwrite beta state
+    await act(async () => {
+      resolveAlphaBranches(
+        new Response(
+          JSON.stringify({
+            owner: "octocat",
+            repo: "repo-alpha",
+            default_branch: "alpha-branch",
+            items: [
+              {
+                name: "alpha-branch",
+                commit_sha: "a".repeat(40),
+                protected: false,
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+    });
+
+    expect(screen.getByText("beta-file.ts")).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /alpha-branch/i })).not.toBeInTheDocument();
   });
 });

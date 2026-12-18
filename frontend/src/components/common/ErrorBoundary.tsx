@@ -3,6 +3,7 @@ import { ErrorState } from '../states/ErrorState.tsx';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
+  resetKey?: string;
 }
 
 interface ErrorBoundaryState {
@@ -29,6 +30,12 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   componentDidCatch(_error: Error, _info: ErrorInfo): void {
     // Error details are surfaced cleanly via ErrorState without leaking internals.
+  }
+
+  componentDidUpdate(prevProps: ErrorBoundaryProps): void {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false, message: '' });
+    }
   }
 
   render(): ReactNode {

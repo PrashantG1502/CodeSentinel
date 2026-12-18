@@ -71,6 +71,10 @@ export function RepositoriesPage() {
   const [disconnecting, setDisconnecting] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  const branchAbortRef = useRef<AbortController | null>(null);
+  const branchRequestIdRef = useRef(0);
+  const sourceAbortRef = useRef<AbortController | null>(null);
+  const sourceRequestIdRef = useRef(0);
 
   const loadGitHubRepositoriesPage = useCallback(
     async (
@@ -179,6 +183,8 @@ export function RepositoriesPage() {
     return () => {
       window.removeEventListener("codesentinel:auth-changed", onAuthChanged);
       abortRef.current?.abort();
+      branchAbortRef.current?.abort();
+      sourceAbortRef.current?.abort();
     };
   }, [loadWorkspace]);
 
@@ -221,6 +227,10 @@ export function RepositoriesPage() {
   const handleDisconnectGitHub = async () => {
     setDisconnecting(true);
     setActionError(null);
+    branchAbortRef.current?.abort();
+    sourceAbortRef.current?.abort();
+    branchRequestIdRef.current += 1;
+    sourceRequestIdRef.current += 1;
     try {
       await disconnectGitHub();
       setSelectedRepo(null);
@@ -236,22 +246,52 @@ export function RepositoriesPage() {
 
   const loadSource = useCallback(
     async (repo: GitHubRepositorySummary, ref?: string, path = "") => {
+      sourceAbortRef.current?.abort();
+      const controller = new AbortController();
+      sourceAbortRef.current = controller;
+      const requestId = ++sourceRequestIdRef.current;
+
       setLoadingSource(true);
       setSourceError(null);
       try {
-        const res = await getGitHubSource(repo.owner, repo.name, { ref, path });
+        const res = await getGitHubSource(
+          repo.owner,
+          repo.name,
+          { ref, path },
+          controller.signal
+        );
+        if (controller.signal.aborted || sourceRequestIdRef.current !== requestId) {
+          return;
+        }
         setSourceData(res);
       } catch (err) {
+        if (
+          controller.signal.aborted ||
+          sourceRequestIdRef.current !== requestId ||
+          (isApiError(err) && err.kind === "aborted") ||
+          (err instanceof DOMException && err.name === "AbortError")
+        ) {
+          return;
+        }
         setSourceData(null);
         setSourceError(err);
       } finally {
-        setLoadingSource(false);
+        if (!controller.signal.aborted && sourceRequestIdRef.current === requestId) {
+          setLoadingSource(false);
+        }
       }
     },
     []
   );
 
   const handleInspectBranches = async (repo: GitHubRepositorySummary) => {
+    branchAbortRef.current?.abort();
+    sourceAbortRef.current?.abort();
+    sourceRequestIdRef.current += 1;
+    const controller = new AbortController();
+    branchAbortRef.current = controller;
+    const requestId = ++branchRequestIdRef.current;
+
     setSelectedRepo(repo);
     setBranches([]);
     setSelectedBranch(repo.default_branch);
@@ -260,7 +300,15 @@ export function RepositoriesPage() {
     setSourceError(null);
     setLoadingBranches(true);
     try {
-      const response = await listGitHubBranches(repo.owner, repo.name);
+      const response = await listGitHubBranches(
+        repo.owner,
+        repo.name,
+        undefined,
+        controller.signal
+      );
+      if (controller.signal.aborted || branchRequestIdRef.current !== requestId) {
+        return;
+      }
       const items = Array.isArray(response.items) ? response.items : [];
       setBranches(items);
       const defaultMatch = items.find((b) => b.name === response.default_branch);
@@ -269,9 +317,19 @@ export function RepositoriesPage() {
       setSelectedBranch(resolvedBranch);
       void loadSource(repo, resolvedBranch, "");
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        branchRequestIdRef.current !== requestId ||
+        (isApiError(err) && err.kind === "aborted") ||
+        (err instanceof DOMException && err.name === "AbortError")
+      ) {
+        return;
+      }
       setBranchError(err);
     } finally {
-      setLoadingBranches(false);
+      if (!controller.signal.aborted && branchRequestIdRef.current === requestId) {
+        setLoadingBranches(false);
+      }
     }
   };
 

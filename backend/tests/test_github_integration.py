@@ -208,6 +208,8 @@ def test_github_token_encryption_key_policy_production_vs_development() -> None:
         "DATABASE_URL": "postgresql+psycopg://postgres:unused@127.0.0.1:5432/unused",
         "RUNNER_AUTH_TOKEN": RUNNER_TEST_TOKEN,
         "JWT_SECRET": JWT_TEST_SECRET,
+        "FRONTEND_BASE_URL": "https://app.codesentinel.example",
+        "OAUTH_REDIRECT_BASE_URL": "https://api.codesentinel.example",
     }
 
     # 1. Production WITHOUT GITHUB_TOKEN_ENCRYPTION_KEY must fail closed (no JWT fallback).

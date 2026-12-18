@@ -40,34 +40,36 @@ export function AppRoutes() {
       resolvedTheme={resolved}
       onCycleTheme={cycleTheme}
     >
-      <Routes>
-        <Route path="/" element={<DashboardPage />} />
-        <Route path="/run/new" element={<NewRunPage />} />
-        <Route path="/run/:runId" element={<RunDetailPage />} />
-        <Route path="/repositories" element={<RepositoriesPage />} />
-        <Route
-          path="/settings"
-          element={
-            <SettingsPage
-              themePreference={preference}
-              resolvedTheme={resolved}
-              onChangeTheme={setPreference}
-            />
-          }
-        />
-        <Route
-          path="/settings/theme"
-          element={
-            <SettingsPage
-              themePreference={preference}
-              resolvedTheme={resolved}
-              onChangeTheme={setPreference}
-            />
-          }
-        />
-        <Route path="/signin" element={<SignInNoticePage />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      <ErrorBoundary resetKey={location.pathname}>
+        <Routes>
+          <Route path="/" element={<DashboardPage />} />
+          <Route path="/run/new" element={<NewRunPage />} />
+          <Route path="/run/:runId" element={<RunDetailPage />} />
+          <Route path="/repositories" element={<RepositoriesPage />} />
+          <Route
+            path="/settings"
+            element={
+              <SettingsPage
+                themePreference={preference}
+                resolvedTheme={resolved}
+                onChangeTheme={setPreference}
+              />
+            }
+          />
+          <Route
+            path="/settings/theme"
+            element={
+              <SettingsPage
+                themePreference={preference}
+                resolvedTheme={resolved}
+                onChangeTheme={setPreference}
+              />
+            }
+          />
+          <Route path="/signin" element={<SignInNoticePage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </ErrorBoundary>
     </AppShell>
   );
 }

@@ -542,18 +542,78 @@ def describe_github_token_encryption(settings: Optional[Settings] = None) -> dic
     }
 
 
+def _validate_production_secret(value: str, *, name: str, min_length: int = 32) -> None:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ConfigurationError(f"{name} must be configured in production.")
+    if _is_placeholder_secret(cleaned):
+        raise ConfigurationError(f"{name} appears to be a placeholder value.")
+    if len(cleaned) < min_length:
+        raise ConfigurationError(
+            f"{name} must be at least {min_length} characters in production."
+        )
+
+
 def validate_startup_configuration(
     settings: Settings,
     *,
     log: Optional[Any] = None,
 ) -> None:
     """Validate security-critical startup settings without leaking secret values."""
+    import os
+
+    for worker_var in ("WEB_CONCURRENCY", "UVICORN_WORKERS"):
+        raw_workers = os.environ.get(worker_var, "").strip()
+        if raw_workers:
+            try:
+                worker_count = int(raw_workers)
+            except ValueError as exc:
+                raise ConfigurationError(
+                    f"{worker_var} must be an integer (single-process worker_count=1 only)."
+                ) from exc
+            if worker_count > 1:
+                message = (
+                    f"{worker_var}={worker_count} is unsupported: CodeSentinel uses in-memory "
+                    "rate limiting and single-use OAuth state tracking and requires a single worker process (1)."
+                )
+                if log is not None:
+                    log.error("Startup configuration validation failed: %s", message)
+                raise ConfigurationError(message)
+
     enc_meta = describe_github_token_encryption(settings)
-    if settings.environment == "production" and not enc_meta["configured"]:
-        message = str(enc_meta["error"] or "Invalid production encryption configuration.")
-        if log is not None:
-            log.error("Startup configuration validation failed: %s", message)
-        raise ConfigurationError(message)
+    if settings.environment == "production":
+        try:
+            normalize_postgres_url(settings.database_url.get_secret_value())
+            _validate_production_secret(
+                settings.get_signing_secret(),
+                name="JWT_SECRET / SESSION_SECRET",
+            )
+            _validate_production_secret(
+                settings.runner_auth_token.get_secret_value(),
+                name="RUNNER_AUTH_TOKEN",
+            )
+            if not enc_meta["configured"]:
+                raise ConfigurationError(
+                    str(enc_meta["error"] or "Invalid production encryption configuration.")
+                )
+            origins = settings.cors_origins_list
+            if not origins or any(origin.strip() == "*" for origin in origins):
+                raise ConfigurationError(
+                    "CORS_ORIGINS must specify explicit origins and cannot contain '*' in production."
+                )
+            for label, raw_url in (
+                ("FRONTEND_BASE_URL", settings.frontend_base_url),
+                ("OAUTH_REDIRECT_BASE_URL", settings.oauth_redirect_base_url),
+            ):
+                parsed = urlsplit(raw_url.strip())
+                if parsed.scheme.lower() != "https" or not parsed.netloc:
+                    raise ConfigurationError(
+                        f"{label} must be a valid https:// URL in production."
+                    )
+        except ConfigurationError as exc:
+            if log is not None:
+                log.error("Startup configuration validation failed: %s", exc)
+            raise
 
     if log is not None:
         if enc_meta["source"] == "jwt_secret_fallback":

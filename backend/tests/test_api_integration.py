@@ -538,5 +538,43 @@ def test_canonical_runner_worker_end_to_end_with_real_backend_and_fail_closed_do
         assert status_2["job_status"] == "failed"
         assert status_2["test_outcome"] == "unverified"
         assert status_2["error_code"] == "SANDBOX_UNAVAILABLE"
+
+        # 3. Failed check outputs extract deterministic findings and persist them to PostgreSQL.
+        run_3 = _create_sample_run(client, commit_sha=SHA_1)["run_id"]
+
+        class _FailingStubSandbox:
+            def execute_check(self, *, run_id, repo_dir, check, timeout_seconds, cancel_event):
+                if check.name == "ruff":
+                    return SandboxExecutionResult(
+                        check_name="ruff",
+                        exit_code=1,
+                        duration_ms=15,
+                        logs_excerpt="/workspace/src/main.py:7:3: F401 `sys` imported but unused",
+                        logs_truncated=False,
+                    )
+                return SandboxExecutionResult(
+                    check_name=check.name,
+                    exit_code=1,
+                    duration_ms=25,
+                    logs_excerpt="tests/test_main.py:12: AssertionError\nFAILED tests/test_main.py::test_fail - AssertionError",
+                    logs_truncated=False,
+                )
+
+        findings_worker = RunnerWorker(
+            runner_settings,
+            api_client=api_client,
+            workspace_manager=_StubWorkspace(tmp_path / "runner-work"),
+            sandbox_executor=_FailingStubSandbox(),  # type: ignore[arg-type]
+        )
+        assert findings_worker.run_once() is True
+
+        results_3 = client.get(f"/api/v1/runs/{run_3}/results").json()
+        assert results_3["job_status"] == "completed"
+        assert results_3["test_outcome"] == "failed"
+        assert results_3["metrics"]["findings_count"] == len(results_3["findings"]) == 2
+        assert {item["rule_id"] for item in results_3["findings"]} == {
+            "F401",
+            "pytest.test-failure",
+        }
     finally:
         api_client.close()
