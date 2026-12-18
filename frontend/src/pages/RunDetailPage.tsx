@@ -19,6 +19,7 @@ import {
 import { ErrorBanner } from "../components/common/ErrorBanner";
 import { FindingsPanel } from "../components/findings/FindingsPanel";
 import { AiAnalysisPanel } from "../components/runs/AiAnalysisPanel";
+import { TestIntelligencePanel } from "../components/runs/TestIntelligencePanel";
 import { DisconnectedState } from "../components/states/DisconnectedState";
 import { ErrorState } from "../components/states/ErrorState";
 import { LoadingState } from "../components/states/LoadingState";
@@ -737,6 +738,14 @@ export function RunDetailPage() {
             }
           />
         )
+      )}
+
+      {!error && statusData && (
+        <TestIntelligencePanel
+          runId={statusData.run_id}
+          repoUrl={statusData.repo_url}
+          isDemo={isDemo}
+        />
       )}
     </section>
   );

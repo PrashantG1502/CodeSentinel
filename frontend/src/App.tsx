@@ -13,6 +13,7 @@ import { NewRunPage } from './pages/NewRunPage.tsx';
 import { PatchReviewPage } from './pages/PatchReviewPage.tsx';
 import { RepositoriesPage } from './pages/RepositoriesPage.tsx';
 import { RunDetailPage } from './pages/RunDetailPage.tsx';
+import { SecurityPage } from './pages/SecurityPage.tsx';
 import { SettingsPage } from './pages/SettingsPage.tsx';
 import { SignInNoticePage } from './pages/SignInNoticePage.tsx';
 
@@ -31,6 +32,9 @@ function resolvePageTitle(pathname: string): string {
   }
   if (pathname.startsWith('/impact')) {
     return 'Impact View';
+  }
+  if (pathname.startsWith('/security')) {
+    return 'Security';
   }
   if (pathname.startsWith('/settings')) {
     return 'Settings';
@@ -166,6 +170,22 @@ function AppRoutesShell() {
             element={
               <ProtectedRoute>
                 <ImpactViewPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/security"
+            element={
+              <ProtectedRoute>
+                <SecurityPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/security/:runId"
+            element={
+              <ProtectedRoute>
+                <SecurityPage />
               </ProtectedRoute>
             }
           />

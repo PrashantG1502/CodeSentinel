@@ -7,6 +7,7 @@ import {
   Menu,
   PlayCircle,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -40,6 +41,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/repositories', label: 'Repositories', icon: FolderGit2 },
   { to: '/patch-review', label: 'Patch Review', icon: GitPullRequest },
   { to: '/impact', label: 'Impact View', icon: Activity },
+  { to: '/security', label: 'Security', icon: ShieldAlert },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 

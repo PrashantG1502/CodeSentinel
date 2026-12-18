@@ -236,6 +236,9 @@ def db_engine(test_db_context: dict[str, Any]) -> Engine:
 
 
 _TEST_TABLES_ORDER = (
+    "test_case_observations",
+    "generated_tests",
+    "candidate_patches",
     "run_ai_analyses",
     "findings",
     "run_results",

@@ -247,6 +247,13 @@ class RunnerWorker:
                         repo_dir=repo_dir,
                         empty_hooks_dir=empty_hooks_dir,
                     )
+                if run.candidate_patch_diff:
+                    self._workspace.apply_candidate_patch(
+                        repo_dir=repo_dir,
+                        empty_hooks_dir=empty_hooks_dir,
+                        unified_diff=run.candidate_patch_diff,
+                        patch_file_path=run_root / "candidate.patch",
+                    )
             except WorkspaceError as exc:
                 self._submit_failure(
                     run=run,

@@ -60,6 +60,9 @@ class ClaimedRunPayload(StrictContractModel):
     timeout_seconds: TimeoutSecondsInt
     claimed_at: AwareDatetime
     lease_expires_at: AwareDatetime
+    candidate_patch_diff: Optional[str] = Field(
+        default=None, max_length=200_000
+    )
 
     @model_validator(mode="after")
     def validate_lease_window(self) -> ClaimedRunPayload:
