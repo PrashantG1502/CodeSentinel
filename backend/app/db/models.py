@@ -18,6 +18,7 @@ from sqlalchemy import (
     Text,
     TypeDecorator,
     Uuid,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -384,3 +385,150 @@ class RunResult(Base):
     )
 
     run: Mapped[VerificationRun] = relationship(back_populates="result")
+
+
+class CandidatePatch(Base):
+    """Persisted candidate unified-diff patch with human approval and verification state."""
+
+    __tablename__ = "candidate_patches"
+
+    id: Mapped[UUID] = mapped_column(
+        UUID_TYPE, primary_key=True, default=uuid4
+    )
+    baseline_run_id: Mapped[UUID] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("verification_runs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    finding_id: Mapped[Optional[UUID]] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("findings.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    owner_user_id: Mapped[Optional[UUID]] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    baseline_commit_sha: Mapped[str] = mapped_column(String(40), nullable=False)
+    title: Mapped[str] = mapped_column(String(256), nullable=False)
+    unified_diff: Mapped[str] = mapped_column(Text, nullable=False)
+    diff_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="proposed")
+    decision_note: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    decided_by_user_id: Mapped[Optional[UUID]] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    decided_at: Mapped[Optional[datetime]] = mapped_column(
+        UTCDateTime(), nullable=True
+    )
+    candidate_run_id: Mapped[Optional[UUID]] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("verification_runs.id", ondelete="SET NULL"),
+        nullable=True,
+        unique=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
+class GeneratedTest(Base):
+    """Persisted AI-generated test proposal with human approval and sandbox execution state."""
+
+    __tablename__ = "generated_tests"
+
+    id: Mapped[UUID] = mapped_column(UUID_TYPE, primary_key=True, default=uuid4)
+    baseline_run_id: Mapped[UUID] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("verification_runs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    owner_user_id: Mapped[Optional[UUID]] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    baseline_commit_sha: Mapped[str] = mapped_column(String(40), nullable=False)
+    framework: Mapped[str] = mapped_column(String(32), nullable=False)
+    target_file_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    test_file_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    target_behavior: Mapped[str] = mapped_column(String(1000), nullable=False)
+    rationale: Mapped[str] = mapped_column(String(2000), nullable=False)
+    test_code: Mapped[str] = mapped_column(Text, nullable=False)
+    unified_diff: Mapped[str] = mapped_column(Text, nullable=False)
+    content_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_references: Mapped[list[str]] = mapped_column(
+        JSONB_TYPE, nullable=False, default=list
+    )
+    limitations: Mapped[list[str]] = mapped_column(
+        JSONB_TYPE, nullable=False, default=list
+    )
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="proposed")
+    decision_note: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    decided_by_user_id: Mapped[Optional[UUID]] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    decided_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime(), nullable=True)
+    candidate_run_id: Mapped[Optional[UUID]] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("verification_runs.id", ondelete="SET NULL"),
+        nullable=True,
+        unique=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
+class TestCaseObservation(Base):
+    """Per-test-case / per-check observation recorded across comparable runs for flaky detection."""
+
+    __tablename__ = "test_case_observations"
+    __table_args__ = (
+        Index("ix_test_obs_repo_node", "repo_url", "test_nodeid"),
+        UniqueConstraint("run_id", "test_nodeid", name="uq_test_obs_run_node"),
+    )
+
+    id: Mapped[UUID] = mapped_column(UUID_TYPE, primary_key=True, default=uuid4)
+    run_id: Mapped[UUID] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("verification_runs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    owner_user_id: Mapped[Optional[UUID]] = mapped_column(
+        UUID_TYPE,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    repo_url: Mapped[str] = mapped_column(String(512), nullable=False)
+    commit_sha: Mapped[str] = mapped_column(String(40), nullable=False)
+    environment_key: Mapped[str] = mapped_column(String(256), nullable=False)
+    test_nodeid: Mapped[str] = mapped_column(String(512), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+    observed_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utc_now
+    )

@@ -21,28 +21,46 @@ function createMemoryStorage(): Storage {
       store.delete(key);
     },
     setItem(key: string, value: string) {
-      store.set(key, String(value));
+      store.set(String(key), String(value));
     },
   };
 }
 
-beforeEach(() => {
+function installLocalStorageFallbackIfMissing(): void {
   if (
     typeof window !== 'undefined' &&
-    typeof window.localStorage?.clear !== 'function'
+    (typeof window.localStorage?.getItem !== 'function' ||
+      typeof window.localStorage?.setItem !== 'function' ||
+      typeof window.localStorage?.clear !== 'function')
   ) {
+    const memoryStorage = createMemoryStorage();
     Object.defineProperty(window, 'localStorage', {
-      value: createMemoryStorage(),
       configurable: true,
       writable: true,
+      value: memoryStorage,
+    });
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      writable: true,
+      value: memoryStorage,
     });
   }
+}
+
+// Node 26 exposes an unconfigured localStorage stub when --localstorage-file is omitted.
+installLocalStorageFallbackIfMissing();
+
+beforeEach(() => {
+  installLocalStorageFallbackIfMissing();
 });
 
 afterEach(() => {
   cleanup();
   if (typeof window !== 'undefined' && typeof window.localStorage?.clear === 'function') {
     window.localStorage.clear();
+  }
+  if (typeof window !== 'undefined' && typeof window.sessionStorage?.clear === 'function') {
+    window.sessionStorage.clear();
   }
   vi.restoreAllMocks();
 });

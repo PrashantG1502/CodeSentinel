@@ -1,31 +1,62 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { Github, Monitor, Moon, ShieldCheck, Sun } from "lucide-react";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   fetchAuthProviders,
-  fetchCurrentUser,
   getOAuthStartUrl,
-  logoutSession,
 } from "../api/auth";
 import { getStoredAccessToken, setStoredAccessToken } from "../api/client";
 import { ErrorBanner } from "../components/common/ErrorBanner";
 import { LoadingSkeleton } from "../components/common/LoadingSkeleton";
-import type {
-  AuthenticatedUserResponse,
-  AuthProvidersStatusResponse,
-} from "../types/contracts";
+import { useOptionalToast } from "../components/common/ToastProvider";
+import { useOptionalDemo } from "../demo/DemoContext";
+import type { ThemePreference } from "../hooks/useTheme";
+import type { AuthProvidersStatusResponse } from "../types/contracts";
+import "./SignInNoticePage.css";
+
+interface SignInNoticePageProps {
+  themePreference: ThemePreference;
+  resolvedTheme: "light" | "dark";
+  onCycleTheme: () => void;
+}
 
 function emitAuthChanged(): void {
   window.dispatchEvent(new Event("codesentinel:auth-changed"));
 }
 
-export function SignInNoticePage() {
+export function SignInNoticePage({
+  themePreference,
+  resolvedTheme,
+  onCycleTheme,
+}: SignInNoticePageProps) {
   const [providersStatus, setProvidersStatus] =
     useState<AuthProvidersStatusResponse | null>(null);
-  const [user, setUser] = useState<AuthenticatedUserResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [bearerInput, setBearerInput] = useState(() => getStoredAccessToken() ?? "");
+  const demo = useOptionalDemo();
+  const toast = useOptionalToast();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const requestedFrom = (location.state as { from?: unknown } | null)?.from;
+  const demoTarget =
+    typeof requestedFrom === "string" &&
+    requestedFrom.startsWith("/") &&
+    !requestedFrom.startsWith("//") &&
+    !requestedFrom.startsWith("/signin")
+      ? requestedFrom
+      : "/";
+
+  const handleEnterDemo = () => {
+    demo?.enterDemoMode();
+    toast?.notify({
+      tone: "warning",
+      title: "Demo Mode enabled",
+      message: "Viewing local sample data. No real backend mutations will be sent.",
+    });
+    navigate(demoTarget, { replace: true });
+  };
 
   const loadAuthState = useCallback(async () => {
     setLoading(true);
@@ -33,12 +64,6 @@ export function SignInNoticePage() {
     try {
       const status = await fetchAuthProviders();
       setProvidersStatus(status);
-      if (status.session_authenticated) {
-        const profile = await fetchCurrentUser();
-        setUser(profile);
-      } else {
-        setUser(null);
-      }
     } catch (err) {
       setError(err);
     } finally {
@@ -50,31 +75,29 @@ export function SignInNoticePage() {
     void loadAuthState();
   }, [loadAuthState]);
 
-  const handleLogout = async () => {
-    setSubmitting(true);
-    setError(null);
-    try {
-      await logoutSession();
-      setStoredAccessToken(null);
-      setBearerInput("");
-      setUser(null);
-      emitAuthChanged();
-      await loadAuthState();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   const handleApplyToken = async (event: FormEvent) => {
     event.preventDefault();
     setSubmitting(true);
     setError(null);
+    const token = bearerInput.trim();
     try {
-      setStoredAccessToken(bearerInput);
+      setStoredAccessToken(token || null);
+      if (!token) {
+        emitAuthChanged();
+        await loadAuthState();
+        return;
+      }
+
+      const status = await fetchAuthProviders();
+      setProvidersStatus(status);
+      if (!status.session_authenticated) {
+        setStoredAccessToken(null);
+        setBearerInput("");
+        throw new Error("The backend did not accept this session token.");
+      }
       emitAuthChanged();
-      await loadAuthState();
+    } catch (err) {
+      setError(err);
     } finally {
       setSubmitting(false);
     }
@@ -84,142 +107,173 @@ export function SignInNoticePage() {
   const githubConfigured = providersStatus?.providers.github ?? false;
 
   return (
-    <div className="stack" style={{ maxWidth: "620px", margin: "1rem auto" }}>
-      <div className="card stack">
-        <div className="row-between">
-          <h1 style={{ margin: 0, fontSize: "1.35rem" }}>Account & Authentication</h1>
-          {providersStatus ? (
-            <span
-              className={`badge ${
-                providersStatus.auth_required ? "badge-info" : "badge-neutral"
-              }`}
-            >
-              {providersStatus.auth_required ? "auth: required" : "auth: optional (demo)"}
-            </span>
-          ) : null}
+    <div className="cs-signin-page">
+      <header className="cs-signin-header">
+        <div className="cs-signin-brand">
+          <span className="cs-signin-brand-mark" aria-hidden="true">
+            <ShieldCheck size={19} />
+          </span>
+          <span>CodeSentinel</span>
         </div>
-
-        <ErrorBanner error={error} onRetry={() => void loadAuthState()} />
-
-        {loading ? (
-          <LoadingSkeleton lines={3} />
-        ) : user ? (
-          <div className="stack">
-            <div className="card" style={{ backgroundColor: "var(--bg-primary)" }}>
-              <div className="help-text">Signed in as</div>
-              <strong>{user.display_name}</strong>
-              <div className="mono help-text">{user.email}</div>
-              <div className="help-text" style={{ marginTop: "0.35rem" }}>
-                Provider: {user.auth_provider ?? "jwt"} · User ID:{" "}
-                <span className="mono">{user.user_id}</span>
-              </div>
-              {user.workspace_id ? (
-                <div className="help-text">
-                  Workspace: <span className="mono">{user.workspace_id}</span>
-                </div>
-              ) : null}
-            </div>
-            <div className="row">
-              <button
-                type="button"
-                className="btn btn-danger"
-                onClick={() => void handleLogout()}
-                disabled={submitting}
-              >
-                {submitting ? "Signing out..." : "Sign Out"}
-              </button>
-              <Link to="/" className="btn btn-primary">
-                Return to Dashboard
-              </Link>
-              <Link to="/repositories" className="btn">
-                GitHub Repositories
-              </Link>
-            </div>
-          </div>
-        ) : (
-          <div className="stack">
-            <p className="help-text" style={{ margin: 0 }}>
-              {providersStatus?.auth_required
-                ? "Authentication is required by the backend server. Sign in with a configured OAuth provider or provide a valid session token."
-                : "OAuth sign-in is optional when AUTH_REQUIRED=false. Unowned demo runs work directly, while user-owned runs enforce strict ownership checks."}
-            </p>
-
-            <div className="row" style={{ flexWrap: "wrap" }}>
-              {googleConfigured ? (
-                <a className="btn btn-primary" href={getOAuthStartUrl("google")}>
-                  Sign in with Google
-                </a>
-              ) : (
-                <button type="button" className="btn" disabled>
-                  Google OAuth (not configured)
-                </button>
-              )}
-
-              {githubConfigured ? (
-                <a className="btn btn-primary" href={getOAuthStartUrl("github")}>
-                  Sign in with GitHub
-                </a>
-              ) : (
-                <button type="button" className="btn" disabled>
-                  GitHub OAuth (not configured)
-                </button>
-              )}
-            </div>
-
-            {!googleConfigured || !githubConfigured ? (
-              <div className="help-text">
-                To enable live OAuth redirects, configure{" "}
-                <span className="mono">GOOGLE_CLIENT_ID</span> /{" "}
-                <span className="mono">GOOGLE_CLIENT_SECRET</span> or{" "}
-                <span className="mono">GITHUB_CLIENT_ID</span> /{" "}
-                <span className="mono">GITHUB_CLIENT_SECRET</span> and{" "}
-                <span className="mono">JWT_SECRET</span> on the backend server.
-              </div>
-            ) : null}
-          </div>
-        )}
-      </div>
-
-      <form className="card stack" onSubmit={(e) => void handleApplyToken(e)}>
-        <h2 style={{ margin: 0, fontSize: "1rem" }}>Session Bearer Token (JWT)</h2>
-        <div className="help-text">
-          Optional client-side JWT (<span className="mono">sessionStorage</span>) for
-          authenticated API testing when OAuth credentials are not configured.
-        </div>
-        <div className="field">
-          <label htmlFor="bearer-jwt-input">Access Token</label>
-          <input
-            id="bearer-jwt-input"
-            type="password"
-            className="input mono"
-            placeholder="Paste signed HS256 Bearer token (leave blank to clear)"
-            value={bearerInput}
-            onChange={(e) => setBearerInput(e.target.value)}
-            autoComplete="off"
-          />
-        </div>
-        <div className="row">
-          <button type="submit" className="btn btn-sm" disabled={submitting}>
-            Save Session Token
-          </button>
+        <div className="cs-signin-header-actions">
+          <span className="cs-signin-product-label">Verification Workbench</span>
           <button
             type="button"
-            className="btn btn-sm"
-            disabled={submitting}
-            onClick={() => {
-              setBearerInput("");
-              setStoredAccessToken(null);
-              emitAuthChanged();
-              void loadAuthState();
-            }}
+            className="cs-button"
+            onClick={onCycleTheme}
+            aria-label={`Theme: ${themePreference}`}
           >
-            Clear Token
+            {themePreference === "light" ? (
+              <Sun size={14} aria-hidden="true" />
+            ) : themePreference === "dark" ? (
+              <Moon size={14} aria-hidden="true" />
+            ) : (
+              <Monitor size={14} aria-hidden="true" />
+            )}
+            <span>{themePreference === "system" ? "System" : themePreference} ({resolvedTheme})</span>
           </button>
-          <Link to="/" className="btn btn-sm">
-            Dashboard
-          </Link>
         </div>
-      </form>
+      </header>
+
+      <main className="cs-signin-layout">
+        <section className="cs-signin-intro" aria-labelledby="signin-heading">
+          <p className="cs-signin-eyebrow">Automated verification &amp; patch review</p>
+          <h1 id="signin-heading" className="cs-editorial">
+            Enter your engineering workspace
+          </h1>
+          <p className="cs-signin-description">
+            Authenticate to inspect commit verification runs, review proposed patches, and trace
+            repository impact across connected services.
+          </p>
+
+          <div className="cs-signin-demo">
+            <div className="cs-signin-demo-copy">
+              <span className="cs-signin-demo-label">Read-only demo</span>
+              <h2>Explore a sample workspace</h2>
+              <p>
+                Browse synthetic repositories, verification runs, findings, and patch-review
+                workflows without connecting an account.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="cs-button cs-button--primary"
+              onClick={handleEnterDemo}
+            >
+              Open demo workspace
+            </button>
+          </div>
+        </section>
+
+        <section className="cs-signin-card" aria-labelledby="signin-form-heading">
+          <div className="cs-signin-card-heading">
+            <div>
+              <p className="cs-signin-eyebrow">Workspace access</p>
+              <h2 id="signin-form-heading">Sign in</h2>
+            </div>
+            {providersStatus ? (
+              <span
+                className={`cs-signin-status ${
+                  providersStatus.auth_required ? "cs-signin-status--required" : ""
+                }`}
+              >
+                {providersStatus.auth_required ? "Authentication required" : "Optional for demo"}
+              </span>
+            ) : null}
+          </div>
+          <p className="cs-help">
+            Continue with a provider configured by the CodeSentinel backend.
+          </p>
+
+          <ErrorBanner error={error} onRetry={() => void loadAuthState()} />
+
+          {loading ? (
+            <LoadingSkeleton lines={2} />
+          ) : providersStatus ? (
+            <div className="cs-signin-providers">
+              {googleConfigured ? (
+                <a className="cs-signin-provider" href={getOAuthStartUrl("google")}>
+                  <span className="cs-google-mark" aria-hidden="true">G</span>
+                  Continue with Google
+                </a>
+              ) : (
+                <button type="button" className="cs-signin-provider" disabled>
+                  Google OAuth not configured
+                </button>
+              )}
+              {githubConfigured ? (
+                <a className="cs-signin-provider" href={getOAuthStartUrl("github")}>
+                  <Github size={18} aria-hidden="true" />
+                  Continue with GitHub
+                </a>
+              ) : (
+                <button type="button" className="cs-signin-provider" disabled>
+                  GitHub OAuth not configured
+                </button>
+              )}
+            </div>
+          ) : (
+            <p className="cs-signin-config-note">
+              Provider availability could not be checked. Retry before continuing.
+            </p>
+          )}
+
+          {!loading && providersStatus && (!googleConfigured || !githubConfigured) ? (
+            <p className="cs-signin-config-note">
+              Configure the provider credentials and session signing secret on the backend:
+              <span className="cs-mono"> GOOGLE_CLIENT_ID</span> /
+              <span className="cs-mono"> GOOGLE_CLIENT_SECRET</span>,
+              <span className="cs-mono"> GITHUB_CLIENT_ID</span> /
+              <span className="cs-mono"> GITHUB_CLIENT_SECRET</span>, and
+              <span className="cs-mono"> JWT_SECRET</span>. Secret values remain server-side.
+            </p>
+          ) : null}
+
+          <details className="cs-signin-token">
+            <summary>Use a session token instead</summary>
+            <form className="cs-stack" onSubmit={(event) => void handleApplyToken(event)}>
+              <p className="cs-help">
+                For authenticated API testing, provide a valid signed session token. The backend
+                validates it before granting access.
+              </p>
+              <div className="field">
+                <label htmlFor="bearer-jwt-input">Session Bearer Token</label>
+                <input
+                  id="bearer-jwt-input"
+                  type="password"
+                  className="input cs-mono"
+                  placeholder="Paste a signed bearer token"
+                  value={bearerInput}
+                  onChange={(event) => setBearerInput(event.target.value)}
+                  autoComplete="off"
+                />
+              </div>
+              <div className="cs-row">
+                <button type="submit" className="cs-button cs-button--primary" disabled={submitting}>
+                  {submitting ? "Checking token..." : "Use session token"}
+                </button>
+                <button
+                  type="button"
+                  className="cs-button"
+                  disabled={submitting}
+                  onClick={() => {
+                    setBearerInput("");
+                    setStoredAccessToken(null);
+                    emitAuthChanged();
+                    void loadAuthState();
+                  }}
+                >
+                  Clear token
+                </button>
+              </div>
+            </form>
+          </details>
+        </section>
+      </main>
+
+      <footer className="cs-signin-footer">
+        CodeSentinel Verification Workbench <span aria-hidden="true">·</span> Read-only demo available
+      </footer>
     </div>
   );
 }

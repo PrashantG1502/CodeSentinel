@@ -1,3 +1,5 @@
+import { CodeSentinelApiError } from './client.ts';
+
 export type ApiErrorKind =
   | 'network_unavailable'
   | 'timeout'
@@ -6,12 +8,19 @@ export type ApiErrorKind =
   | 'aborted'
   | 'unconfigured_endpoint';
 
+export interface ApiErrorDetail {
+  field?: string;
+  issue?: string;
+  type?: string;
+}
+
 export interface ApiErrorOptions {
   kind: ApiErrorKind;
   message: string;
   statusCode?: number;
   code?: string;
   requestId?: string;
+  details?: ApiErrorDetail[];
   cause?: unknown;
 }
 
@@ -20,6 +29,7 @@ export class ApiError extends Error {
   readonly statusCode?: number;
   readonly code?: string;
   readonly requestId?: string;
+  readonly details: ApiErrorDetail[];
 
   constructor(options: ApiErrorOptions) {
     super(options.message, { cause: options.cause });
@@ -28,11 +38,14 @@ export class ApiError extends Error {
     this.statusCode = options.statusCode;
     this.code = options.code;
     this.requestId = options.requestId;
+    this.details = options.details ?? [];
   }
 }
 
-export function isApiError(error: unknown): error is ApiError {
-  return error instanceof ApiError;
+export type NormalizedApiError = ApiError | CodeSentinelApiError;
+
+export function isApiError(error: unknown): error is NormalizedApiError {
+  return error instanceof ApiError || error instanceof CodeSentinelApiError;
 }
 
 /**
@@ -48,10 +61,19 @@ export function formatApiErrorMessage(error: unknown): string {
         return 'The request to the backend API timed out. Please retry.';
       case 'unconfigured_endpoint':
         return error.message;
-      case 'http_error':
-        return error.statusCode
+      case 'http_error': {
+        const baseMessage = error.statusCode
           ? `Backend returned HTTP ${error.statusCode}: ${error.message}`
           : error.message;
+        if (
+          error.statusCode === 429 &&
+          error instanceof CodeSentinelApiError &&
+          error.retryAfterSeconds !== undefined
+        ) {
+          return `${baseMessage} Retry after ${error.retryAfterSeconds}s.`;
+        }
+        return baseMessage;
+      }
       case 'invalid_response':
         return 'Backend returned an unexpected response format.';
       case 'aborted':

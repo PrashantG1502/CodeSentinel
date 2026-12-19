@@ -1,4 +1,4 @@
-﻿import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,6 +24,16 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
         return new Response(JSON.stringify({ status: "ok", database: "ok" }), {
           status: 200,
         });
+      }
+      if (url.endsWith("/api/v1/auth/providers")) {
+        return new Response(
+          JSON.stringify({
+            auth_required: false,
+            session_authenticated: true,
+            providers: { google: false, github: false },
+          }),
+          { status: 200 }
+        );
       }
       if (url.endsWith(`/api/v1/runs/${RUN_ID}`)) {
         return new Response(
@@ -106,17 +116,18 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
     );
 
     expect(await screen.findByTestId("job-status-badge")).toHaveTextContent(
-      "job: completed"
+      "Job: Completed"
     );
     expect(screen.getAllByTestId("test-outcome-badge")[0]).toHaveTextContent(
-      "tests: failed"
+      "Tests: Failed"
     );
     expect(screen.getByText(/logs truncated at size limit/i)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Inspect/i }));
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toBeInTheDocument();
     expect(
-      screen.getByText(/Verify token expiration validation/i)
+      within(dialog).getByText(/Verify token expiration validation/i)
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Close/i }));
@@ -131,6 +142,16 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
         return new Response(JSON.stringify({ status: "ok", database: "ok" }), {
           status: 200,
         });
+      }
+      if (url.endsWith("/api/v1/auth/providers")) {
+        return new Response(
+          JSON.stringify({
+            auth_required: false,
+            session_authenticated: true,
+            providers: { google: false, github: false },
+          }),
+          { status: 200 }
+        );
       }
       if (url.endsWith(`/api/v1/runs/${RUN_ID}/cancel`) && init?.method === "POST") {
         cancelled = true;
@@ -200,7 +221,7 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
     await user.click(cancelButton);
 
     expect(await screen.findByTestId("job-status-badge")).toHaveTextContent(
-      "job: cancelled"
+      "Job: Cancelled"
     );
   });
 
@@ -211,6 +232,16 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
         return new Response(JSON.stringify({ status: "ok", database: "ok" }), {
           status: 200,
         });
+      }
+      if (url.endsWith("/api/v1/auth/providers")) {
+        return new Response(
+          JSON.stringify({
+            auth_required: false,
+            session_authenticated: true,
+            providers: { google: false, github: false },
+          }),
+          { status: 200 }
+        );
       }
       if (url.endsWith(`/api/v1/runs/${RUN_ID}/cancel`) && init?.method === "POST") {
         return new Response(
@@ -360,6 +391,16 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
           status: 200,
         });
       }
+      if (url.endsWith("/api/v1/auth/providers")) {
+        return new Response(
+          JSON.stringify({
+            auth_required: false,
+            session_authenticated: true,
+            providers: { google: false, github: false },
+          }),
+          { status: 200 }
+        );
+      }
       if (url.endsWith(`/api/v1/runs/${RUN_ID}`)) {
         return new Response(
           JSON.stringify({
@@ -488,6 +529,16 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
         return new Response(JSON.stringify({ status: "ok", database: "ok" }), {
           status: 200,
         });
+      }
+      if (url.endsWith("/api/v1/auth/providers")) {
+        return new Response(
+          JSON.stringify({
+            auth_required: false,
+            session_authenticated: true,
+            providers: { google: false, github: false },
+          }),
+          { status: 200 }
+        );
       }
       if (url.endsWith(`/api/v1/runs/${RUN_ID}`)) {
         return new Response(

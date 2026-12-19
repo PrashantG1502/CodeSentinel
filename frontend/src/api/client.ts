@@ -1,4 +1,5 @@
 import type { ApiErrorDetail, ApiErrorEnvelope } from "../types/contracts";
+import { getRuntimeConfig } from "./config";
 
 const DEFAULT_API_BASE_URL = "http://localhost:3001";
 const SESSION_TOKEN_KEY = "codesentinel.bearer_token";
@@ -69,6 +70,31 @@ export class CodeSentinelApiError extends Error {
     this.requestId = params.requestId;
     this.retryAfterSeconds = params.retryAfterSeconds;
   }
+
+  get statusCode(): number | undefined {
+    return this.status > 0 ? this.status : undefined;
+  }
+
+  get kind():
+    | "network_unavailable"
+    | "http_error"
+    | "aborted"
+    | "timeout"
+    | "invalid_response" {
+    if (this.code === "ABORTED") {
+      return "aborted";
+    }
+    if (this.code === "TIMEOUT") {
+      return "timeout";
+    }
+    if (this.code === "INVALID_RESPONSE") {
+      return "invalid_response";
+    }
+    if (this.status === 0 || this.code === "NETWORK_ERROR") {
+      return "network_unavailable";
+    }
+    return "http_error";
+  }
 }
 
 function isApiErrorEnvelope(value: unknown): value is ApiErrorEnvelope {
@@ -97,14 +123,62 @@ export async function requestJson<T>(
     }
   }
 
+  if (init.signal?.aborted) {
+    throw new CodeSentinelApiError({
+      status: 0,
+      code: "ABORTED",
+      message: "Request was cancelled.",
+    });
+  }
+
+  const timeoutMs = getRuntimeConfig().requestTimeoutMs;
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onCallerAbort = () => {
+    controller.abort();
+  };
+  init.signal?.addEventListener("abort", onCallerAbort, { once: true });
+
+  const timeoutHandle =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : undefined;
+
   let response: Response;
   try {
     response = await fetch(url, {
       ...init,
       headers,
+      signal: controller.signal,
       credentials: init.credentials ?? "include",
     });
   } catch (err) {
+    if (timeoutHandle !== undefined) {
+      clearTimeout(timeoutHandle);
+    }
+    init.signal?.removeEventListener("abort", onCallerAbort);
+
+    if (timedOut && !init.signal?.aborted) {
+      throw new CodeSentinelApiError({
+        status: 0,
+        code: "TIMEOUT",
+        message: `Backend request timed out after ${timeoutMs}ms.`,
+      });
+    }
+    if (
+      init.signal?.aborted ||
+      (err instanceof DOMException && err.name === "AbortError")
+    ) {
+      throw new CodeSentinelApiError({
+        status: 0,
+        code: "ABORTED",
+        message: "Request was cancelled.",
+      });
+    }
     throw new CodeSentinelApiError({
       status: 0,
       code: "NETWORK_ERROR",
@@ -115,12 +189,28 @@ export async function requestJson<T>(
     });
   }
 
-  const rawText = response.status === 204 ? "" : await response.text();
+  let rawText = "";
+  try {
+    rawText = response.status === 204 ? "" : await response.text();
+  } finally {
+    if (timeoutHandle !== undefined) {
+      clearTimeout(timeoutHandle);
+    }
+    init.signal?.removeEventListener("abort", onCallerAbort);
+  }
+
   let parsed: unknown = null;
-  if (rawText) {
+  if (rawText.trim().length > 0) {
     try {
       parsed = JSON.parse(rawText);
     } catch {
+      if (response.ok) {
+        throw new CodeSentinelApiError({
+          status: response.status,
+          code: "INVALID_RESPONSE",
+          message: "Backend returned malformed JSON.",
+        });
+      }
       parsed = null;
     }
   }

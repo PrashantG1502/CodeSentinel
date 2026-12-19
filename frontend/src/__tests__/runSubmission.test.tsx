@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -9,9 +9,20 @@ const RUN_ID = "550e8400-e29b-41d4-a716-446655440000";
 
 describe("Run Submission Flow (/run/new)", () => {
   it("validates commit SHA and embedded URL credentials client-side", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ status: "ok", database: "ok" }), { status: 200 })
-    );
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/auth/providers")) {
+        return new Response(
+          JSON.stringify({
+            auth_required: false,
+            session_authenticated: true,
+            providers: { google: false, github: false },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ status: "ok", database: "ok" }), { status: 200 });
+    });
 
     const user = userEvent.setup();
     render(
@@ -20,11 +31,12 @@ describe("Run Submission Flow (/run/new)", () => {
       </MemoryRouter>
     );
 
-    await user.type(
-      screen.getByLabelText(/Repository URL/i),
-      "https://user:secret@github.com/org/repo"
-    );
-    await user.type(screen.getByLabelText(/Pinned Commit SHA/i), "abc1234");
+    fireEvent.change(await screen.findByLabelText(/Repository URL/i), {
+      target: { value: "https://user:secret@github.com/org/repo" },
+    });
+    fireEvent.change(screen.getByLabelText(/Pinned Commit SHA/i), {
+      target: { value: "abc1234" },
+    });
     await user.click(screen.getByRole("button", { name: /Create Verification Run/i }));
 
     expect(
@@ -42,6 +54,16 @@ describe("Run Submission Flow (/run/new)", () => {
         return new Response(JSON.stringify({ status: "ok", database: "ok" }), {
           status: 200,
         });
+      }
+      if (url.endsWith("/api/v1/auth/providers")) {
+        return new Response(
+          JSON.stringify({
+            auth_required: false,
+            session_authenticated: true,
+            providers: { google: false, github: false },
+          }),
+          { status: 200 }
+        );
       }
       if (url.endsWith("/api/v1/runs") && init?.method === "POST") {
         return new Response(
@@ -106,18 +128,19 @@ describe("Run Submission Flow (/run/new)", () => {
       </MemoryRouter>
     );
 
-    await user.type(
-      screen.getByLabelText(/Repository URL/i),
-      "https://github.com/example-org/codesentinel-sample"
-    );
-    await user.type(screen.getByLabelText(/Pinned Commit SHA/i), VALID_SHA);
+    fireEvent.change(await screen.findByLabelText(/Repository URL/i), {
+      target: { value: "https://github.com/example-org/codesentinel-sample" },
+    });
+    fireEvent.change(screen.getByLabelText(/Pinned Commit SHA/i), {
+      target: { value: VALID_SHA },
+    });
     await user.click(screen.getByRole("button", { name: /Create Verification Run/i }));
 
     expect(await screen.findByTestId("job-status-badge")).toHaveTextContent(
-      "job: completed"
+      "Job: Completed"
     );
     expect(screen.getByTestId("test-outcome-badge")).toHaveTextContent(
-      "tests: passed"
+      "Tests: Passed"
     );
   });
 });

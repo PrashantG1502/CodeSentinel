@@ -233,6 +233,120 @@ class GitWorkspaceManager:
         self._reject_symlinks(repo_dir)
         return checked_out_sha
 
+    @staticmethod
+    def validate_unified_diff(unified_diff: str) -> list[str]:
+        """Validate unified diff headers against path traversal, .git edits, and unsafe paths."""
+        if not unified_diff or not unified_diff.strip():
+            raise WorkspaceError(
+                "Candidate patch diff cannot be empty.",
+                error_code="PATCH_APPLY_FAILED",
+            )
+        if "\x00" in unified_diff:
+            raise WorkspaceError(
+                "Candidate patch diff contains invalid null bytes.",
+                error_code="PATCH_APPLY_FAILED",
+            )
+        if len(unified_diff.encode("utf-8")) > 200_000:
+            raise WorkspaceError(
+                "Candidate patch diff exceeds maximum 200,000-byte limit.",
+                error_code="PATCH_APPLY_FAILED",
+            )
+
+        touched_paths: list[str] = []
+
+        def _unquote(tok: str) -> str:
+            if len(tok) >= 2 and tok[0] == '"' and tok[-1] == '"':
+                return tok[1:-1]
+            return tok
+
+        def _check_candidate(raw_candidate: str) -> None:
+            norm = _unquote(raw_candidate).replace("\\", "/")
+            if (
+                not norm
+                or norm.startswith("/")
+                or (len(norm) >= 2 and norm[1] == ":")
+                or norm.startswith("..")
+                or "/../" in norm
+                or norm == ".git"
+                or norm.startswith(".git/")
+                or "/.git/" in norm
+            ):
+                raise WorkspaceError(
+                    f"Unsafe patch target path rejected: {raw_candidate!r}",
+                    error_code="PATCH_APPLY_FAILED",
+                )
+            if norm not in touched_paths:
+                touched_paths.append(norm)
+
+        for raw_line in unified_diff.splitlines():
+            if raw_line.startswith("GIT binary patch") or "120000" in raw_line and raw_line.startswith(("new file mode ", "deleted file mode ", "old mode ", "new mode ")):
+                raise WorkspaceError(
+                    "Binary patches and symlink mode changes are not permitted.",
+                    error_code="PATCH_APPLY_FAILED",
+                )
+            if raw_line.startswith("diff --git "):
+                parts = raw_line.split()
+                if len(parts) >= 4:
+                    for tok in (parts[2], parts[3]):
+                        unq = _unquote(tok)
+                        clean = unq[2:] if unq.startswith(("a/", "b/")) else unq
+                        _check_candidate(clean)
+            elif raw_line.startswith(("--- ", "+++ ")):
+                raw_path = _unquote(raw_line[4:].split("\t", 1)[0].strip())
+                if raw_path == "/dev/null":
+                    continue
+                clean = raw_path[2:] if raw_path.startswith(("a/", "b/")) else raw_path
+                _check_candidate(clean)
+            elif raw_line.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
+                raw_path = _unquote(raw_line.split(" ", 2)[2].strip())
+                clean = raw_path[2:] if raw_path.startswith(("a/", "b/")) else raw_path
+                _check_candidate(clean)
+
+        if not touched_paths:
+            raise WorkspaceError(
+                "Candidate patch diff must contain at least one valid unified diff file header.",
+                error_code="PATCH_APPLY_FAILED",
+            )
+        return touched_paths
+
+    def apply_candidate_patch(
+        self,
+        *,
+        repo_dir: Path,
+        empty_hooks_dir: Path,
+        unified_diff: str,
+        patch_file_path: Path,
+    ) -> list[str]:
+        """Validate and apply an approved unified diff inside the disposable workspace."""
+        touched_paths = self.validate_unified_diff(unified_diff)
+        for rel in touched_paths:
+            target = repo_dir / rel
+            if target.is_symlink():
+                raise WorkspaceError(
+                    f"Patch target is a symlink, refusing to modify: {rel!r}",
+                    error_code="PATCH_APPLY_FAILED",
+                )
+
+        normalized_diff = unified_diff if unified_diff.endswith("\n") else f"{unified_diff}\n"
+        patch_file_path.write_text(normalized_diff, encoding="utf-8")
+        try:
+            self._run_git(
+                ["-C", str(repo_dir), "apply", "--check", str(patch_file_path)],
+                empty_hooks_dir=empty_hooks_dir,
+            )
+            self._run_git(
+                ["-C", str(repo_dir), "apply", str(patch_file_path)],
+                empty_hooks_dir=empty_hooks_dir,
+            )
+        except WorkspaceError as exc:
+            raise WorkspaceError(
+                f"Failed to apply candidate patch: {exc}",
+                error_code="PATCH_APPLY_FAILED",
+            ) from exc
+
+        self._reject_symlinks(repo_dir)
+        return touched_paths
+
     def cleanup_workspace(self, run_root: Path) -> None:
         """Safely delete the run workspace directory under base_workdir."""
         resolved = run_root.resolve()

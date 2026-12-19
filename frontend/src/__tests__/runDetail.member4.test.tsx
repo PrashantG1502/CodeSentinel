@@ -1,5 +1,5 @@
-﻿
-import { render, screen } from "@testing-library/react";
+
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -19,6 +19,17 @@ function mockTerminalRun(
     if (url.endsWith("/health")) {
       return new Response(
         JSON.stringify({ status: "ok", database: "ok" }),
+        { status: 200 }
+      );
+    }
+
+    if (url.endsWith("/api/v1/auth/providers")) {
+      return new Response(
+        JSON.stringify({
+          auth_required: false,
+          session_authenticated: true,
+          providers: { google: false, github: false },
+        }),
         { status: 200 }
       );
     }
@@ -79,6 +90,17 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
         return new Response(JSON.stringify({ status: "ok", database: "ok" }), {
           status: 200,
         });
+      }
+
+      if (url.endsWith("/api/v1/auth/providers")) {
+        return new Response(
+          JSON.stringify({
+            auth_required: false,
+            session_authenticated: true,
+            providers: { google: false, github: false },
+          }),
+          { status: 200 }
+        );
       }
 
       if (url.endsWith(`/api/v1/runs/${RUN_ID}`)) {
@@ -165,21 +187,22 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
     );
 
     expect(await screen.findByTestId("job-status-badge")).toHaveTextContent(
-      "job: completed"
+      "Job: Completed"
     );
 
     expect(screen.getAllByTestId("test-outcome-badge")[0]).toHaveTextContent(
-      "tests: failed"
+      "Tests: Failed"
     );
 
     expect(screen.getByText(/logs truncated at size limit/i)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Inspect/i }));
 
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toBeInTheDocument();
 
     expect(
-      screen.getByText(/Verify token expiration validation/i)
+      within(dialog).getByText(/Verify token expiration validation/i)
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Close/i }));
@@ -197,6 +220,17 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
         return new Response(JSON.stringify({ status: "ok", database: "ok" }), {
           status: 200,
         });
+      }
+
+      if (url.endsWith("/api/v1/auth/providers")) {
+        return new Response(
+          JSON.stringify({
+            auth_required: false,
+            session_authenticated: true,
+            providers: { google: false, github: false },
+          }),
+          { status: 200 }
+        );
       }
 
       if (
@@ -278,7 +312,7 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
     await user.click(cancelButton);
 
     expect(await screen.findByTestId("job-status-badge")).toHaveTextContent(
-      "job: cancelled"
+      "Job: Cancelled"
     );
   });
 
@@ -294,12 +328,12 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
     );
 
     expect(await screen.findByTestId("job-status-badge")).toHaveTextContent(
-      "job: failed"
+      "Job: Failed"
     );
 
     expect(
-      screen.getByText("RUNNER_FAILED").closest(".alert")
-    ).toHaveTextContent(errorMessage);
+      screen.getByText(errorMessage).closest('[role="alert"]')
+    ).toHaveTextContent("RUNNER_FAILED");
   });
 
   it("displays a timed-out job and its execution error", async () => {
@@ -314,11 +348,11 @@ describe("Run Detail, Findings Modal & Cancellation (/run/:id)", () => {
     );
 
     expect(await screen.findByTestId("job-status-badge")).toHaveTextContent(
-      "job: timed_out"
+      "Job: Timed out"
     );
 
     expect(
-      screen.getByText("RUN_TIMEOUT").closest(".alert")
-    ).toHaveTextContent(errorMessage);
+      screen.getByText(errorMessage).closest('[role="alert"]')
+    ).toHaveTextContent("RUN_TIMEOUT");
   });
 });

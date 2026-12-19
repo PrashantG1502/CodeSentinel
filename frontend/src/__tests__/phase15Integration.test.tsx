@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../App";
 import { setStoredAccessToken } from "../api/client";
+import { SignInNoticePage } from "../pages/SignInNoticePage";
 
 const RUN_1 = "550e8400-e29b-41d4-a716-446655440011";
 const RUN_2 = "550e8400-e29b-41d4-a716-446655440012";
@@ -28,7 +29,7 @@ describe("Phase 15 Full-Stack Frontend Integration", () => {
           JSON.stringify({
             auth_required: false,
             providers: { google: false, github: false },
-            session_authenticated: false,
+            session_authenticated: true,
           }),
           { status: 200 }
         );
@@ -137,7 +138,7 @@ describe("Phase 15 Full-Stack Frontend Integration", () => {
           JSON.stringify({
             auth_required: false,
             providers: { google: false, github: false },
-            session_authenticated: false,
+            session_authenticated: true,
           }),
           { status: 200 }
         );
@@ -321,6 +322,13 @@ describe("Phase 15 Full-Stack Frontend Integration", () => {
     const inspectButtons = screen.getAllByRole("button", { name: /Inspect/i });
     await user.click(inspectButtons[0]);
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+    const closeBtn = screen.getByRole("button", { name: /Close finding details/i });
+    expect(closeBtn).toHaveFocus();
+
+    // Shift+Tab from first focusable element inside modal wraps to last focusable element
+    await user.tab({ shift: true });
+    expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(closeBtn);
 
     await user.type(
       screen.getByLabelText(/Resolution Note/i),
@@ -329,9 +337,14 @@ describe("Phase 15 Full-Stack Frontend Integration", () => {
     await user.click(screen.getByRole("button", { name: /Accept Fix/i }));
     const dialog = screen.getByRole("dialog");
     expect(await within(dialog).findByText(/status: accepted/i)).toBeInTheDocument();
+
+    // Escape closes modal and restores focus to the triggering Inspect button
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(inspectButtons[0]).toHaveFocus();
   });
 
-  it("renders honest auth provider status, signed-in profile, and 401/429 error guidance", async () => {
+  it("renders configured OAuth providers without mixing in account details", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
       if (url.endsWith("/health")) {
@@ -342,20 +355,7 @@ describe("Phase 15 Full-Stack Frontend Integration", () => {
           JSON.stringify({
             auth_required: true,
             providers: { google: false, github: true },
-            session_authenticated: true,
-          }),
-          { status: 200 }
-        );
-      }
-      if (url.endsWith("/api/v1/auth/me")) {
-        return new Response(
-          JSON.stringify({
-            user_id: "11111111-1111-1111-1111-111111111111",
-            email: "alice@example.com",
-            display_name: "Alice Dev",
-            auth_provider: "github",
-            workspace_id: null,
-            expires_at: "2026-12-16T00:00:00Z",
+            session_authenticated: false,
           }),
           { status: 200 }
         );
@@ -365,13 +365,20 @@ describe("Phase 15 Full-Stack Frontend Integration", () => {
 
     render(
       <MemoryRouter initialEntries={["/signin"]}>
-        <AppRoutes />
+        <SignInNoticePage
+          themePreference="system"
+          resolvedTheme="light"
+          onCycleTheme={() => {}}
+        />
       </MemoryRouter>
     );
 
-    expect(await screen.findByText("alice@example.com")).toBeInTheDocument();
-    expect(screen.getByText("auth: required")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Sign Out/i })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+    expect(screen.getByText("Authentication required")).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Continue with GitHub" }),
+    ).toHaveAttribute("href", "http://localhost:3001/api/v1/auth/github");
+    expect(screen.queryByText("alice@example.com")).not.toBeInTheDocument();
   });
 
   it("handles 429 rate-limit and 401/403 ownership errors cleanly on dashboard", async () => {
@@ -385,7 +392,7 @@ describe("Phase 15 Full-Stack Frontend Integration", () => {
           JSON.stringify({
             auth_required: true,
             providers: { google: false, github: false },
-            session_authenticated: false,
+            session_authenticated: true,
           }),
           { status: 200 }
         );

@@ -1,57 +1,69 @@
-import { useCallback, useState } from "react";
+import { useCallback, useState } from 'react';
 
-const RECENT_RUNS_KEY = "codesentinel.recent_run_ids";
-const MAX_RECENT_RUNS = 10;
+const RECENT_RUNS_STORAGE_KEY = 'codesentinel.recent_run_ids';
+const MAX_RECENT_RUN_IDS = 15;
+const UUID_RE =
+  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
-function readRecentRunIds(): string[] {
+function readStoredRunIds(): string[] {
   try {
-    const raw = window.localStorage.getItem(RECENT_RUNS_KEY);
-    if (!raw) return [];
+    const raw = window.localStorage.getItem(RECENT_RUNS_STORAGE_KEY);
+    if (!raw) {
+      return [];
+    }
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((id): id is string => typeof id === "string" && id.length > 0);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter(
+      (item): item is string => typeof item === 'string' && UUID_RE.test(item),
+    );
   } catch {
     return [];
   }
 }
 
-function writeRecentRunIds(ids: string[]): void {
+function writeStoredRunIds(ids: string[]): void {
   try {
-    window.localStorage.setItem(RECENT_RUNS_KEY, JSON.stringify(ids));
+    window.localStorage.setItem(RECENT_RUNS_STORAGE_KEY, JSON.stringify(ids));
   } catch {
-    // Ignore storage access errors
+    // Ignore storage access errors in restricted environments
   }
 }
 
-export function recordRunId(runId: string): string[] {
+export function recordRecentRunId(runId: string): string[] {
   const cleaned = runId.trim();
-  if (!cleaned) return readRecentRunIds();
-  const next = [cleaned, ...readRecentRunIds().filter((id) => id !== cleaned)].slice(
+  if (!UUID_RE.test(cleaned)) {
+    return readStoredRunIds();
+  }
+  const next = [cleaned, ...readStoredRunIds().filter((id) => id !== cleaned)].slice(
     0,
-    MAX_RECENT_RUNS
+    MAX_RECENT_RUN_IDS,
   );
-  writeRecentRunIds(next);
+  writeStoredRunIds(next);
   return next;
 }
 
+export const recordRunId = recordRecentRunId;
+
 export function useRecentRuns() {
-  const [runIds, setRunIds] = useState<string[]>(readRecentRunIds);
+  const [runIds, setRunIds] = useState<string[]>(readStoredRunIds);
 
   const addRunId = useCallback((runId: string) => {
-    setRunIds(recordRunId(runId));
+    setRunIds(recordRecentRunId(runId));
   }, []);
 
   const removeRunId = useCallback((runId: string) => {
     setRunIds((prev) => {
       const next = prev.filter((id) => id !== runId);
-      writeRecentRunIds(next);
+      writeStoredRunIds(next);
       return next;
     });
   }, []);
 
   const clearRunIds = useCallback(() => {
-    writeRecentRunIds([]);
     setRunIds([]);
+    writeStoredRunIds([]);
   }, []);
 
   return { runIds, addRunId, removeRunId, clearRunIds };

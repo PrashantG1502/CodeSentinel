@@ -247,6 +247,16 @@ Authorization: Bearer <short-lived-callback-token>
 
 - [README.md](../README.md)
 - [docs/ARCHITECTURE.md](ARCHITECTURE.md) — Component boundaries
+### Implemented Impact & Risk Endpoint (`GET /api/v1/runs/{run_id}/impact`)
+
+- **Authorization:** Enforces run ownership (`401` / `403` when `auth_required=true`, `404` when run is missing).
+- **Supported source parsing:** Python (`.py`, `.pyi` via `ast.parse`) and TypeScript/JavaScript (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs` relative ES/CommonJS imports) when authorized GitHub source access is available for `run.commit_sha`.
+- **Relationships returned:** Distinguishes `direct_import` and `direct_test_import` (`high` confidence, line-numbered import evidence) from `inferred_test_naming` (`medium` confidence, module-stem matching).
+- **Deterministic risk score:** Heuristic `0–100` estimate (`is_estimate: true`) combining open/accepted findings (max 35), check failures (max 25), affected file & direct edge footprint (max 20), and security-sensitive path keywords (max 20), with explicit `confidence` (`high`/`medium`/`low`), `missing_evidence`, and `limitations`.
+- **Limitations:** File-level import parsing only (not a function-level call graph); unsupported languages, syntax errors, and unavailable GitHub source are reported explicitly in `unsupported_files` and `limitations` without fabricating edges.
+
+---
+
 - [docs/SECURITY.md](SECURITY.md) — Auth, runner tokens, rate limits
 - [docs/DATA_MODEL.md](DATA_MODEL.md) — Entity definitions
 - [docs/DECISIONS.md](DECISIONS.md) — Decision log
