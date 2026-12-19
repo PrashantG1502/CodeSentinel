@@ -1,0 +1,52 @@
+.cs-diff-wrap {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-code);
+  color: var(--fg-code);
+  overflow-x: auto;
+  max-height: 360px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.cs-diff-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.cs-diff-line td {
+  padding: 1px 8px;
+  border-bottom: none;
+  vertical-align: top;
+  white-space: pre;
+}
+
+.cs-diff-ln {
+  width: 1%;
+  min-width: 36px;
+  text-align: right;
+  user-select: none;
+  opacity: 0.55;
+  border-right: 1px solid var(--sidebar-border);
+}
+
+.cs-diff-line--add {
+  background-color: rgba(52, 107, 85, 0.25);
+  color: #cde5da;
+}
+
+.cs-diff-line--del {
+  background-color: rgba(158, 68, 56, 0.25);
+  color: #f2d2ce;
+}
+
+.cs-diff-line--hunk {
+  background-color: rgba(43, 84, 126, 0.28);
+  color: #dce8f5;
+  font-weight: 600;
+}
+
+.cs-diff-line--meta {
+  opacity: 0.72;
+}

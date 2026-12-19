@@ -258,7 +258,7 @@ describe("AI Auto Test Generation & Flaky Test Detection on /run/:id", () => {
       </MemoryRouter>
     );
 
-    await user.click(await screen.findByRole("button", { name: "Explore Demo Workspace" }));
+    await user.click(await screen.findByRole("button", { name: "Open demo workspace" }));
     const callsBefore = fetchSpy.mock.calls.length;
 
     const inspectLinks = await screen.findAllByRole("link", { name: "Inspect Run" });

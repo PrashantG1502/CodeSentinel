@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import { isApiError } from "../api/errors";
 import {
@@ -9,6 +10,8 @@ import {
   verifyCandidatePatch,
 } from "../api/patches";
 import { getRunFindings, listRuns, updateFindingStatus } from "../api/runs";
+import { useOptionalToast } from "../components/common/ToastProvider";
+import { UnifiedDiffViewer } from "../components/patches/UnifiedDiffViewer";
 import { EmptyState } from "../components/states/EmptyState";
 import { ErrorState } from "../components/states/ErrorState";
 import { LoadingState } from "../components/states/LoadingState";
@@ -29,6 +32,7 @@ type RunListItem = RunListResponse["items"][number];
 export function PatchReviewPage() {
   const { runId: routeRunId } = useParams<{ runId?: string }>();
   const demo = useOptionalDemo();
+  const toast = useOptionalToast();
   const isDemo = Boolean(demo?.isDemoMode);
   const [runs, setRuns] = useState<RunListItem[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string>(routeRunId ?? "");
@@ -48,6 +52,7 @@ export function PatchReviewPage() {
   const [patchDecisionNote, setPatchDecisionNote] = useState("");
   const [patchBusy, setPatchBusy] = useState(false);
   const [patchError, setPatchError] = useState<string | null>(null);
+  const [whyOpen, setWhyOpen] = useState(true);
 
   const loadData = useCallback(async (targetRunId?: string) => {
     if (isDemo && demo) {
@@ -140,7 +145,7 @@ export function PatchReviewPage() {
   };
 
   const handleProposePatch = async () => {
-    if (isDemo || !selectedRunId) return;
+    if (isDemo || !selectedRunId || patchBusy) return;
     if (!patchTitle.trim() || !patchDiff.trim()) {
       setPatchError("Provide both a patch title and a unified diff.");
       return;
@@ -157,18 +162,23 @@ export function PatchReviewPage() {
       setSelectedPatchId(created.patch_id);
       setPatchTitle("");
       setPatchDiff("");
+      toast?.notify({
+        tone: "success",
+        title: "Candidate patch proposed",
+        message: `"${created.title}" queued for human approval.`,
+      });
       await refreshComparison(created.patch_id);
     } catch (err) {
-      setPatchError(
-        err instanceof Error ? err.message : "Failed to propose candidate patch."
-      );
+      const msg = err instanceof Error ? err.message : "Failed to propose candidate patch.";
+      setPatchError(msg);
+      toast?.notify({ tone: "error", title: "Patch proposal failed", message: msg });
     } finally {
       setPatchBusy(false);
     }
   };
 
   const handlePatchDecision = async (decision: "approve" | "reject") => {
-    if (isDemo || !selectedPatch) return;
+    if (isDemo || !selectedPatch || patchBusy) return;
     setPatchBusy(true);
     setPatchError(null);
     try {
@@ -180,18 +190,23 @@ export function PatchReviewPage() {
       setPatches((prev) =>
         prev.map((p) => (p.patch_id === updated.patch_id ? updated : p))
       );
+      toast?.notify({
+        tone: decision === "approve" ? "success" : "info",
+        title: decision === "approve" ? "Patch approved" : "Patch rejected",
+        message: `"${updated.title}" marked as ${updated.status}.`,
+      });
       await refreshComparison(updated.patch_id);
     } catch (err) {
-      setPatchError(
-        err instanceof Error ? err.message : "Failed to record patch decision."
-      );
+      const msg = err instanceof Error ? err.message : "Failed to record patch decision.";
+      setPatchError(msg);
+      toast?.notify({ tone: "error", title: "Patch decision failed", message: msg });
     } finally {
       setPatchBusy(false);
     }
   };
 
   const handleVerifyPatch = async () => {
-    if (isDemo || !selectedPatch) return;
+    if (isDemo || !selectedPatch || patchBusy) return;
     setPatchBusy(true);
     setPatchError(null);
     try {
@@ -199,18 +214,23 @@ export function PatchReviewPage() {
       setPatches((prev) =>
         prev.map((p) => (p.patch_id === updated.patch_id ? updated : p))
       );
+      toast?.notify({
+        tone: "info",
+        title: "Sandbox verification queued",
+        message: `Running candidate verification for "${updated.title}".`,
+      });
       await refreshComparison(updated.patch_id);
     } catch (err) {
-      setPatchError(
-        err instanceof Error ? err.message : "Failed to launch candidate verification."
-      );
+      const msg = err instanceof Error ? err.message : "Failed to launch candidate verification.";
+      setPatchError(msg);
+      toast?.notify({ tone: "error", title: "Verification launch failed", message: msg });
     } finally {
       setPatchBusy(false);
     }
   };
 
   const handleFindingDecision = async (nextStatus: FindingStatus) => {
-    if (!selectedFinding) {
+    if (!selectedFinding || savingStatus !== null) {
       return;
     }
     if (isDemo && demo) {
@@ -226,6 +246,11 @@ export function PatchReviewPage() {
           )
         );
         setResolutionNote(updated.resolution_note ?? "");
+        toast?.notify({
+          tone: "info",
+          title: "Sample finding updated",
+          message: `Demo state set to "${nextStatus}" locally (no backend mutation).`,
+        });
       }
       return;
     }
@@ -242,8 +267,18 @@ export function PatchReviewPage() {
         )
       );
       setResolutionNote(updated.resolution_note ?? "");
+      toast?.notify({
+        tone: "success",
+        title: "Finding updated",
+        message: `Status saved as "${updated.status}".`,
+      });
     } catch (err) {
       setSaveError(err);
+      toast?.notify({
+        tone: "error",
+        title: "Update failed",
+        message: err instanceof Error ? err.message : "Failed to update finding status.",
+      });
     } finally {
       setSavingStatus(null);
     }
@@ -331,14 +366,7 @@ export function PatchReviewPage() {
           }
         />
       ) : (
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "minmax(260px, 1fr) minmax(360px, 2fr)",
-            gap: "var(--space-5)",
-            alignItems: "start",
-          }}
-        >
+        <div className="cs-patch-grid">
           <div className="cs-card cs-stack">
             <h3 className="cs-card-title" style={{ fontSize: "1rem" }}>
               Findings queue ({findings.length})
@@ -388,14 +416,28 @@ export function PatchReviewPage() {
                   <h3 className="cs-card-title" style={{ fontSize: "1rem" }}>
                     Proposed change &amp; expected impact
                   </h3>
-                  <span className="badge badge-warning">
-                    UI preview only — not an applied patch
-                  </span>
+                  <div className="cs-row">
+                    <span
+                      className={`badge ${
+                        selectedFinding.severity === "critical" || selectedFinding.severity === "high"
+                          ? "badge-error"
+                          : selectedFinding.severity === "medium"
+                            ? "badge-warning"
+                            : "badge-neutral"
+                      }`}
+                    >
+                      {selectedFinding.severity}
+                    </span>
+                    <span className="badge badge-warning">
+                      UI preview only — not an applied patch
+                    </span>
+                  </div>
                 </div>
                 <p style={{ margin: 0 }}>{selectedFinding.message}</p>
                 <div className="cs-mono cs-help">
                   Target: {selectedFinding.file_path}
                   {selectedFinding.line ? `:${selectedFinding.line}` : ""}
+                  {selectedFinding.verified_fact ? " · verified fact" : ""}
                 </div>
                 {selectedFinding.snippet ? (
                   <pre className="cs-log-pre">
@@ -407,23 +449,43 @@ export function PatchReviewPage() {
                     <div className="cs-help">
                       Demonstration diff preview (simulated sample patch — not applied):
                     </div>
-                    <pre className="cs-log-pre">
-                      <code>{DEMO_PATCH_PREVIEWS[selectedFinding.finding_id]}</code>
-                    </pre>
+                    <UnifiedDiffViewer
+                      diff={DEMO_PATCH_PREVIEWS[selectedFinding.finding_id]}
+                      ariaLabel="Demo patch diff preview"
+                    />
                   </div>
                 ) : null}
-                <div
-                  className="cs-card"
-                  style={{ backgroundColor: "var(--bg-subtle)" }}
-                >
-                  <div className="cs-help" style={{ marginBottom: "4px" }}>
-                    Remediation guidance (review-only; no automated patch generation endpoint on backend)
+                {(selectedFinding.suggestion || selectedFinding.message) && (
+                  <div className="cs-stack" style={{ gap: "6px" }}>
+                    <button
+                      type="button"
+                      className="cs-button"
+                      aria-expanded={whyOpen}
+                      onClick={() => setWhyOpen((prev) => !prev)}
+                      style={{ alignSelf: "flex-start" }}
+                    >
+                      {whyOpen ? (
+                        <ChevronDown size={14} aria-hidden="true" />
+                      ) : (
+                        <ChevronRight size={14} aria-hidden="true" />
+                      )}
+                      <span>Why this patch?</span>
+                    </button>
+                    {whyOpen && (
+                      <div
+                        className="cs-card"
+                        style={{ backgroundColor: "var(--bg-subtle)" }}
+                      >
+                        <div className="cs-help" style={{ marginBottom: "4px" }}>
+                          Remediation guidance (review-only; no automated patch generation endpoint on backend)
+                        </div>
+                        <p style={{ margin: 0 }}>
+                          {selectedFinding.suggestion || selectedFinding.message}
+                        </p>
+                      </div>
+                    )}
                   </div>
-                  <p style={{ margin: 0 }}>
-                    {selectedFinding.suggestion ||
-                      "No automated remediation suggestion was attached to this finding."}
-                  </p>
-                </div>
+                )}
               </div>
 
               <div className="cs-card cs-stack">
@@ -547,9 +609,10 @@ export function PatchReviewPage() {
                   digest {selectedPatch.diff_digest.slice(0, 12)}
                 </span>
               </div>
-              <pre className="cs-log-pre">
-                <code>{selectedPatch.unified_diff}</code>
-              </pre>
+              <UnifiedDiffViewer
+                diff={selectedPatch.unified_diff}
+                ariaLabel={`Unified diff for ${selectedPatch.title}`}
+              />
               {selectedPatch.status === "proposed" ? (
                 <div className="cs-stack" style={{ gap: "8px" }}>
                   <input

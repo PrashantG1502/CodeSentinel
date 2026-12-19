@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './auth/AuthContext.tsx';
 import { ErrorBoundary } from './components/common/ErrorBoundary.tsx';
+import { ToastProvider } from './components/common/ToastProvider.tsx';
 import { AppShell } from './components/layout/AppShell.tsx';
 import { DisconnectedState } from './components/states/DisconnectedState.tsx';
 import { LoadingState } from './components/states/LoadingState.tsx';
@@ -248,7 +249,9 @@ export function AppRoutes() {
   return (
     <AuthProvider>
       <DemoProvider>
-        <AppRoutesShell />
+        <ToastProvider>
+          <AppRoutesShell />
+        </ToastProvider>
       </DemoProvider>
     </AuthProvider>
   );

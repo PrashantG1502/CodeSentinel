@@ -358,4 +358,48 @@ describe('RepositoriesPage (/repositories)', () => {
       await screen.findByText('No matching repositories found'),
     ).toBeInTheDocument();
   });
+
+  it('renders Demo Mode sample repository tree, line-numbered code preview, and sample findings without real API calls', async () => {
+    window.sessionStorage.setItem('codesentinel.demo_mode', '1');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/health')) {
+        return new Response(JSON.stringify({ status: 'ok', database: 'ok' }), { status: 200 });
+      }
+      if (url.endsWith('/api/v1/auth/providers')) {
+        return new Response(
+          JSON.stringify({
+            auth_required: true,
+            session_authenticated: false,
+            providers: { google: false, github: false },
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected real API call in Demo Mode: ${url}`);
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/repositories']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    const demoBadges = await screen.findAllByText('DEMO MODE — SAMPLE DATA');
+    expect(demoBadges.length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Select a sample file to preview')).toBeInTheDocument();
+
+    const webhookFileBtn = screen.getByRole('button', { name: /src\/payments\/webhook\.ts/i });
+    fireEvent.click(webhookFileBtn);
+    expect(webhookFileBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(
+      screen.getByRole('region', { name: 'Code preview for src/payments/webhook.ts' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Sample Findings in src\/payments\/webhook\.ts/i)).toBeInTheDocument();
+    expect(screen.getByText(/CS-SEC-104/i)).toBeInTheDocument();
+
+    const githubCalls = fetchSpy.mock.calls.filter(([u]) => String(u).includes('/api/v1/github'));
+    expect(githubCalls).toHaveLength(0);
+    window.sessionStorage.clear();
+  });
 });

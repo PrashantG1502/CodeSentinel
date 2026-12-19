@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Loader2, ShieldCheck } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { isApiError } from "../api/errors";
 import { listGitHubRepositories } from "../api/github";
@@ -8,12 +9,14 @@ import {
   getSecurityScanDetail,
   listSecurityScans,
 } from "../api/security";
+import { useOptionalToast } from "../components/common/ToastProvider";
 import { EmptyState } from "../components/states/EmptyState";
 import { ErrorState } from "../components/states/ErrorState";
 import { LoadingState } from "../components/states/LoadingState";
 import { JobStatusBadge } from "../components/status/JobStatusBadge";
 import { TestOutcomeBadge } from "../components/status/TestOutcomeBadge";
 import { useOptionalDemo } from "../demo/DemoContext";
+import { formatDurationMs } from "../utils/formatters";
 import {
   DEMO_REPOSITORIES,
   DEMO_SECURITY_SCAN_DETAILS,
@@ -55,6 +58,7 @@ export function SecurityPage() {
   const { runId: routeRunId } = useParams<{ runId?: string }>();
   const navigate = useNavigate();
   const demo = useOptionalDemo();
+  const toast = useOptionalToast();
   const isDemo = Boolean(demo?.isDemoMode);
 
   const [scans, setScans] = useState<SecurityScanSummary[]>([]);
@@ -163,11 +167,16 @@ export function SecurityPage() {
         branch: branchInput.trim() || repo.default_branch,
         checks_requested: selectedScanners,
       });
+      toast?.notify({
+        tone: "info",
+        title: "Security scan queued",
+        message: `Running ${selectedScanners.join(", ")} on ${repo.full_name}.`,
+      });
       navigate(`/security/${created.run_id}`);
     } catch (err: unknown) {
-      setLaunchError(
-        err instanceof Error ? err.message : "Failed to queue security scan."
-      );
+      const msg = err instanceof Error ? err.message : "Failed to queue security scan.";
+      setLaunchError(msg);
+      toast?.notify({ tone: "error", title: "Security scan failed", message: msg });
     } finally {
       setLaunching(false);
     }
@@ -209,6 +218,11 @@ export function SecurityPage() {
             }
           : prev
       );
+      toast?.notify({
+        tone: "info",
+        title: "Sample finding updated",
+        message: `Demo security finding marked "${status}" locally (no backend mutation).`,
+      });
       return;
     }
     setUpdatingFindingId(finding.finding_id);
@@ -224,10 +238,15 @@ export function SecurityPage() {
             }
           : prev
       );
+      toast?.notify({
+        tone: "success",
+        title: "Finding updated",
+        message: `Security finding saved as "${updated.status}".`,
+      });
     } catch (err: unknown) {
-      setTriageError(
-        err instanceof Error ? err.message : "Failed to update finding status."
-      );
+      const msg = err instanceof Error ? err.message : "Failed to update finding status.";
+      setTriageError(msg);
+      toast?.notify({ tone: "error", title: "Update failed", message: msg });
     } finally {
       setUpdatingFindingId(null);
     }
@@ -387,24 +406,80 @@ export function SecurityPage() {
             </div>
           </div>
 
+          {(detail.job_status === "queued" ||
+            detail.job_status === "claimed" ||
+            detail.job_status === "running") && (
+            <div className="cs-state-panel cs-state-panel--neutral" role="status" aria-live="polite">
+              <Loader2 size={18} aria-hidden="true" className="cs-state-icon cs-spinner" />
+              <div className="cs-state-content">
+                <p className="cs-state-title">Sandbox security scan in progress</p>
+                <p className="cs-state-description">
+                  Job status is {detail.job_status}. Scanner results will appear once the isolated runner finishes.
+                </p>
+              </div>
+            </div>
+          )}
+
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))",
+              gridTemplateColumns: "repeat(auto-fit, minmax(min(280px, 100%), 1fr))",
               gap: "var(--space-5)",
             }}
           >
             <div className="cs-card cs-stack">
               <div className="cs-row-between">
                 <h3 className="cs-card-title" style={{ fontSize: "1rem" }}>
-                  Security posture
+                  <ShieldCheck size={16} aria-hidden="true" />
+                  <span>Security posture</span>
                 </h3>
-                <span className="badge badge-neutral">
-                  {detail.posture.status === "scored" && detail.posture.score !== null
-                    ? `${detail.posture.score}/100 · ${detail.posture.level}`
-                    : "Unverified"}
-                </span>
+                <div className="cs-row">
+                  {isDemo && <span className="badge badge-warning cs-demo-badge">DEMO MODE — SAMPLE DATA</span>}
+                  <span
+                    className={`badge ${
+                      detail.posture.status === "scored" && detail.posture.score !== null
+                        ? detail.posture.score >= 80
+                          ? "badge-success"
+                          : detail.posture.score >= 50
+                            ? "badge-warning"
+                            : "badge-error"
+                        : "badge-neutral"
+                    }`}
+                  >
+                    {detail.posture.status === "scored" && detail.posture.score !== null
+                      ? `${detail.posture.score}/100 · ${detail.posture.level}`
+                      : "Unverified"}
+                  </span>
+                </div>
               </div>
+              {detail.posture.status === "scored" && detail.posture.score !== null && (
+                <div
+                  role="progressbar"
+                  aria-valuenow={detail.posture.score}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label="Security posture score"
+                  style={{
+                    height: "10px",
+                    borderRadius: "var(--radius-full)",
+                    backgroundColor: "var(--bg-subtle)",
+                    overflow: "hidden",
+                  }}
+                >
+                  <div
+                    style={{
+                      height: "100%",
+                      width: `${Math.min(100, Math.max(0, detail.posture.score))}%`,
+                      backgroundColor:
+                        detail.posture.score >= 80
+                          ? "var(--accent-success)"
+                          : detail.posture.score >= 50
+                            ? "var(--accent-warning)"
+                            : "var(--accent-error)",
+                    }}
+                  />
+                </div>
+              )}
               <p className="cs-help" style={{ margin: 0 }}>
                 {detail.posture.explanation}
               </p>
@@ -421,28 +496,81 @@ export function SecurityPage() {
             </div>
 
             <div className="cs-card cs-stack">
-              <h3 className="cs-card-title" style={{ fontSize: "1rem" }}>
-                Scanner coverage
-              </h3>
-              <ul className="cs-stack" style={{ listStyle: "none", margin: 0, padding: 0, gap: "8px" }}>
-                {detail.scanners.map((sc) => (
-                  <li
-                    key={sc.name}
-                    className="cs-card cs-row-between"
-                    style={{ padding: "10px 12px", backgroundColor: "var(--bg-subtle)" }}
-                  >
-                    <div>
-                      <div className="cs-mono" style={{ fontWeight: 600 }}>
-                        {sc.name}
-                      </div>
-                      {sc.message ? <div className="cs-help">{sc.message}</div> : null}
-                    </div>
-                    <span className="badge badge-neutral">{sc.status}</span>
-                  </li>
-                ))}
-              </ul>
+              <div className="cs-row-between">
+                <h3 className="cs-card-title" style={{ fontSize: "1rem" }}>
+                  Scanner coverage
+                </h3>
+                {isDemo && <span className="badge badge-warning cs-demo-badge">SAMPLE DATA</span>}
+              </div>
+              <div className="cs-table-wrap">
+                <table className="cs-table">
+                  <thead>
+                    <tr>
+                      <th>Scanner</th>
+                      <th>Status</th>
+                      <th>Duration</th>
+                      <th>Notes</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {AVAILABLE_SECURITY_SCANNERS.map((def) => {
+                      const reported = detail.scanners.find((s) => s.name === def.id);
+                      const status = reported?.status ?? "not_run";
+                      const badgeClass =
+                        status === "passed"
+                          ? "badge-success"
+                          : status === "failed" || status === "error"
+                            ? "badge-error"
+                            : status === "unavailable"
+                              ? "badge-warning"
+                              : "badge-neutral";
+                      return (
+                        <tr key={def.id}>
+                          <td>
+                            <div className="cs-mono" style={{ fontWeight: 600 }}>
+                              {def.id}
+                            </div>
+                            <div className="cs-help">{def.label}</div>
+                          </td>
+                          <td>
+                            <span className={`badge ${badgeClass}`}>{status}</span>
+                          </td>
+                          <td className="cs-mono cs-help">
+                            {formatDurationMs(reported?.duration_ms)}
+                          </td>
+                          <td className="cs-help">
+                            {reported?.message ?? "Not requested in this scan"}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
+
+          {(detail.error_message || detail.scanners.some((s) => s.message)) && (
+            <div className="cs-card cs-stack">
+              <h3 className="cs-card-title" style={{ fontSize: "1rem" }}>
+                Scan execution log summary
+              </h3>
+              <pre className="cs-log-pre" tabIndex={0}>
+                <code>
+                  {[
+                    `# Scan ${detail.run_id} (${detail.job_status} / ${detail.test_outcome})`,
+                    ...detail.scanners.map(
+                      (s) =>
+                        `[${s.name}] status=${s.status} duration=${formatDurationMs(s.duration_ms)}${
+                          s.message ? ` — ${s.message}` : ""
+                        }`,
+                    ),
+                    ...(detail.error_message ? [`[error] ${detail.error_message}`] : []),
+                  ].join("\n")}
+                </code>
+              </pre>
+            </div>
+          )}
 
           <div className="cs-card cs-stack">
             <div className="cs-row-between">

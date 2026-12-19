@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { isApiError } from "../api/errors";
 import { getRunAiAnalysis, getRunImpact, getRunResults, listRuns } from "../api/runs";
+import { ImpactGraph, type ImpactGraphNode } from "../components/impact/ImpactGraph";
 import { EmptyState } from "../components/states/EmptyState";
 import { ErrorState } from "../components/states/ErrorState";
 import { LoadingState } from "../components/states/LoadingState";
@@ -11,10 +12,10 @@ import { useOptionalDemo } from "../demo/DemoContext";
 import {
   DEMO_AI_BY_RUN,
   DEMO_IMPACT_BY_RUN,
-  DEMO_IMPACT_RELATIONS,
   DEMO_RESULTS_MAP,
 } from "../demo/demoData";
 import type {
+  FindingSeverity,
   RunAiAnalysisResponse,
   RunImpactResponse,
   RunListResponse,
@@ -33,6 +34,7 @@ export function ImpactViewPage() {
   const [aiAnalysis, setAiAnalysis] = useState<RunAiAnalysisResponse | null>(null);
   const [impact, setImpact] = useState<RunImpactResponse | null>(null);
   const [impactError, setImpactError] = useState<string | null>(null);
+  const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
 
@@ -103,22 +105,78 @@ export function ImpactViewPage() {
     if (!results) {
       return [];
     }
-    const grouped = new Map<string, { path: string; count: number; severities: Set<string> }>();
+    const grouped = new Map<
+      string,
+      { path: string; count: number; severities: Set<FindingSeverity>; maxSeverity: FindingSeverity }
+    >();
+    const rank: Record<FindingSeverity, number> = {
+      critical: 5,
+      high: 4,
+      medium: 3,
+      low: 2,
+      info: 1,
+    };
     for (const finding of results.findings) {
       const existing = grouped.get(finding.file_path);
       if (existing) {
         existing.count += 1;
         existing.severities.add(finding.severity);
+        if (rank[finding.severity] > rank[existing.maxSeverity]) {
+          existing.maxSeverity = finding.severity;
+        }
       } else {
         grouped.set(finding.file_path, {
           path: finding.file_path,
           count: 1,
           severities: new Set([finding.severity]),
+          maxSeverity: finding.severity,
         });
       }
     }
-    return Array.from(grouped.values());
+    return Array.from(grouped.values()).sort(
+      (a, b) => rank[b.maxSeverity] - rank[a.maxSeverity] || b.count - a.count,
+    );
   }, [results]);
+
+  const graphNodes: ImpactGraphNode[] = useMemo(() => {
+    const fileMap = new Map(affectedFiles.map((f) => [f.path, f]));
+    const associatedTests = new Set(impact?.associated_tests ?? []);
+    const orderedPaths = new Set<string>();
+
+    for (const f of affectedFiles) orderedPaths.add(f.path);
+    for (const p of impact?.affected_files ?? []) orderedPaths.add(p);
+    for (const t of associatedTests) orderedPaths.add(t);
+    for (const edge of impact?.edges ?? []) {
+      orderedPaths.add(edge.source);
+      orderedPaths.add(edge.target);
+    }
+
+    return Array.from(orderedPaths).map((path) => {
+      const info = fileMap.get(path);
+      const isTest = associatedTests.has(path) || /(^|\/)tests?\b|\.test\.|_test\./i.test(path);
+      if (isTest && !info) {
+        return { path, role: "test", roleLabel: "Test", findingCount: 0 };
+      }
+      if (info?.maxSeverity === "critical" || info?.maxSeverity === "high") {
+        return { path, role: "high", roleLabel: "High", findingCount: info.count };
+      }
+      if (info?.maxSeverity === "medium") {
+        return { path, role: "medium", roleLabel: "Medium", findingCount: info.count };
+      }
+      return {
+        path,
+        role: isTest ? "test" : "affected",
+        roleLabel: isTest ? "Test" : "Affected",
+        findingCount: info?.count ?? 0,
+      };
+    });
+  }, [affectedFiles, impact]);
+
+  const filteredFindings = useMemo(() => {
+    if (!results) return [];
+    if (!selectedFilePath) return results.findings;
+    return results.findings.filter((f) => f.file_path === selectedFilePath);
+  }, [results, selectedFilePath]);
 
   if (loading) {
     return <LoadingState title="Loading impact view..." />;
@@ -199,14 +257,39 @@ export function ImpactViewPage() {
         </span>
       </div>
 
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))",
-          gap: "var(--space-5)",
-          alignItems: "start",
-        }}
-      >
+      <div className="cs-card cs-stack">
+        <div className="cs-row-between">
+          <div>
+            <h3 className="cs-card-title" style={{ fontSize: "1rem" }}>
+              Dependency &amp; Impact Graph
+            </h3>
+            <span className="cs-help">
+              Select a node to highlight connected edges and filter file findings.
+            </span>
+          </div>
+          <div className="cs-row">
+            {isDemo && <span className="badge badge-warning cs-demo-badge">DEMO MODE — SAMPLE DATA</span>}
+            {selectedFilePath && (
+              <button
+                type="button"
+                className="cs-button"
+                onClick={() => setSelectedFilePath(null)}
+              >
+                Clear Selection
+              </button>
+            )}
+          </div>
+        </div>
+        <ImpactGraph
+          nodes={graphNodes}
+          edges={impact?.edges ?? []}
+          selectedPath={selectedFilePath}
+          onSelectPath={setSelectedFilePath}
+          isDemoMode={isDemo}
+        />
+      </div>
+
+      <div className="cs-impact-grid">
         <div className="cs-card cs-stack">
           <h3 className="cs-card-title" style={{ fontSize: "1rem" }}>
             1. Affected files ({affectedFiles.length})
@@ -217,21 +300,65 @@ export function ImpactViewPage() {
             </p>
           ) : (
             <ul className="cs-stack" style={{ listStyle: "none", margin: 0, padding: 0, gap: "8px" }}>
-              {affectedFiles.map((file) => (
-                <li
-                  key={file.path}
-                  className="cs-card"
-                  style={{ padding: "10px 12px", backgroundColor: "var(--bg-subtle)" }}
-                >
-                  <div className="cs-mono" style={{ fontWeight: 600, fontSize: "0.8125rem" }}>
-                    {file.path}
-                  </div>
-                  <div className="cs-help" style={{ marginTop: "2px" }}>
-                    {file.count} {file.count === 1 ? "finding" : "findings"} ({Array.from(file.severities).join(", ")})
-                  </div>
-                </li>
-              ))}
+              {affectedFiles.map((file) => {
+                const isSelected = selectedFilePath === file.path;
+                const fillColor =
+                  file.maxSeverity === "critical" || file.maxSeverity === "high"
+                    ? "var(--accent-error)"
+                    : file.maxSeverity === "medium"
+                      ? "var(--accent-warning)"
+                      : "var(--accent-primary)";
+                const barWidth = Math.min(100, Math.max(25, file.count * 35));
+                return (
+                  <li key={file.path}>
+                    <button
+                      type="button"
+                      className={`cs-file-btn${isSelected ? " cs-file-btn--selected" : ""}`}
+                      aria-pressed={isSelected}
+                      onClick={() => setSelectedFilePath(isSelected ? null : file.path)}
+                    >
+                      <div className="cs-row-between" style={{ width: "100%" }}>
+                        <span className="cs-mono" style={{ fontWeight: 600, fontSize: "0.8125rem" }}>
+                          {file.path}
+                        </span>
+                        <span className="badge badge-neutral">{file.maxSeverity}</span>
+                      </div>
+                      <div className="cs-severity-bar" aria-hidden="true">
+                        <div style={{ width: `${barWidth}%`, backgroundColor: fillColor }} />
+                      </div>
+                      <div className="cs-help">
+                        {file.count} {file.count === 1 ? "finding" : "findings"} ({Array.from(file.severities).join(", ")})
+                      </div>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
+          )}
+          {selectedFilePath && (
+            <div className="cs-stack" style={{ gap: "6px", marginTop: "var(--space-2)" }}>
+              <div className="cs-meta-label">
+                Findings in {selectedFilePath} ({filteredFindings.length})
+              </div>
+              {filteredFindings.length === 0 ? (
+                <p className="cs-help" style={{ margin: 0 }}>
+                  No persisted findings in this file.
+                </p>
+              ) : (
+                filteredFindings.map((f, i) => (
+                  <div
+                    key={`${f.rule_id}-${i}`}
+                    className="cs-card"
+                    style={{ padding: "8px 10px", backgroundColor: "var(--bg-subtle)" }}
+                  >
+                    <div className="cs-mono" style={{ fontSize: "0.75rem", fontWeight: 600 }}>
+                      {f.rule_id} · {f.severity}
+                    </div>
+                    <div className="cs-help">{f.title}</div>
+                  </div>
+                ))
+              )}
+            </div>
           )}
         </div>
 
@@ -276,23 +403,6 @@ export function ImpactViewPage() {
                   </div>
                   <div className="cs-help" style={{ marginTop: "2px" }}>
                     {edge.evidence}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          ) : isDemo && DEMO_IMPACT_RELATIONS[results.run_id]?.length ? (
-            <ul className="cs-stack" style={{ listStyle: "none", margin: 0, padding: 0, gap: "8px" }}>
-              {DEMO_IMPACT_RELATIONS[results.run_id].map((rel, idx) => (
-                <li
-                  key={`rel-${idx}`}
-                  className="cs-card"
-                  style={{ padding: "10px 12px", backgroundColor: "var(--bg-subtle)" }}
-                >
-                  <div className="cs-mono" style={{ fontWeight: 600, fontSize: "0.8125rem" }}>
-                    {rel.source} → {rel.target}
-                  </div>
-                  <div className="cs-help" style={{ marginTop: "2px" }}>
-                    {rel.kind}
                   </div>
                 </li>
               ))}
@@ -375,6 +485,20 @@ export function ImpactViewPage() {
           </div>
           {impact ? (
             <>
+              <div className="cs-risk-meter" role="progressbar" aria-valuenow={impact.risk.score} aria-valuemin={0} aria-valuemax={100} aria-label="Change-risk score">
+                <div
+                  className="cs-risk-meter-fill"
+                  style={{
+                    width: `${Math.min(100, Math.max(0, impact.risk.score))}%`,
+                    backgroundColor:
+                      impact.risk.level === "critical" || impact.risk.level === "high"
+                        ? "var(--accent-error)"
+                        : impact.risk.level === "medium"
+                          ? "var(--accent-warning)"
+                          : "var(--accent-success)",
+                  }}
+                />
+              </div>
               <p className="cs-help" style={{ margin: 0 }}>
                 {impact.risk.explanation} (Heuristic estimate — not a confirmed defect or full call graph.)
               </p>

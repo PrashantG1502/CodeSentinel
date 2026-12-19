@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from './App.tsx';
@@ -179,5 +179,82 @@ describe('AppShell and integrated navigation', () => {
     expect(screen.getByText('Simulated UI crash')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
     consoleErrorSpy.mockRestore();
+  });
+
+  it('exposes all seven primary routes in the sidebar navigation', async () => {
+    mockBaselineApi();
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText('No recent verification runs');
+
+    const expectedRoutes: Array<[string, string]> = [
+      ['Dashboard', '/'],
+      ['New Verification', '/run/new'],
+      ['Repositories', '/repositories'],
+      ['Patch Review', '/patch-review'],
+      ['Impact View', '/impact'],
+      ['Security', '/security'],
+      ['Settings', '/settings'],
+    ];
+
+    for (const [label, href] of expectedRoutes) {
+      expect(screen.getByRole('link', { name: label })).toHaveAttribute('href', href);
+    }
+  });
+
+  it('reports api: offline when /health fails and notifies on health transitions', async () => {
+    let healthy = true;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/health')) {
+        if (!healthy) {
+          return new Response(JSON.stringify({ status: 'error', database: 'down' }), {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ status: 'ok', database: 'ok' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/providers')) {
+        return new Response(
+          JSON.stringify({
+            auth_required: false,
+            providers: { google: false, github: false },
+            session_authenticated: true,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/api/v1/runs')) {
+        return new Response(
+          JSON.stringify({ items: [], total: 0, limit: 10, offset: 0, has_more: false }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('api: ready')).toBeInTheDocument();
+
+    healthy = false;
+    act(() => {
+      window.dispatchEvent(new Event('codesentinel:auth-changed'));
+    });
+
+    expect(await screen.findByText('api: offline')).toBeInTheDocument();
+    expect(await screen.findByText('API unreachable')).toBeInTheDocument();
   });
 });

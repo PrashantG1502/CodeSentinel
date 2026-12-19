@@ -383,6 +383,11 @@
   background-color: var(--bg-surface);
   color: var(--text-primary);
   font-size: var(--text-sm);
+  transition: border-color var(--transition-fast);
+}
+
+.cs-input:hover:not(:disabled) {
+  border-color: var(--border-strong);
 }
 
 .cs-input:disabled {
@@ -407,6 +412,11 @@
   background-color: var(--bg-canvas);
   font-size: var(--text-xs);
   cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.cs-check-pill:hover {
+  border-color: var(--border-strong);
 }
 
 .cs-check-pill--active {
@@ -427,7 +437,7 @@
 }
 
 .cs-button--danger:hover:not(:disabled) {
-  background-color: #fee2e2;
+  filter: brightness(0.95);
 }
 
 .cs-table-wrap {
@@ -505,6 +515,11 @@
   background-color: var(--bg-surface);
   color: var(--text-primary);
   font-size: var(--text-sm);
+  transition: border-color var(--transition-fast);
+}
+
+.cs-select:hover:not(:disabled) {
+  border-color: var(--border-strong);
 }
 
 .cs-select:disabled {
@@ -543,4 +558,17 @@
   border: 1px solid var(--status-warning-border);
   color: var(--status-warning-fg);
   font-size: var(--text-xs);
+}
+
+.cs-patch-grid {
+  display: grid;
+  grid-template-columns: minmax(min(240px, 100%), 1fr) minmax(min(320px, 100%), 2fr);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+@media (max-width: 820px) {
+  .cs-patch-grid {
+    grid-template-columns: 1fr;
+  }
 }
