@@ -10,7 +10,16 @@ from codesentinel_contracts.limits import MAX_LOG_EXCERPT_LENGTH
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+_RUNNER_DIR = Path(__file__).resolve().parents[1]
+_REPO_ROOT = _RUNNER_DIR.parent
+DEFAULT_RUNNER_ENV_FILES: tuple[Path, ...] = (
+    _REPO_ROOT / ".env",
+    _REPO_ROOT / ".env.local",
+    _RUNNER_DIR / ".env",
+)
+
 _RUNNER_ID_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
+_DOCKER_IMAGE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,254}$")
 
 
 class RunnerConfigurationError(RuntimeError):
@@ -21,7 +30,7 @@ class RunnerSettings(BaseSettings):
     """Environment-driven settings for the CodeSentinel execution runner."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=DEFAULT_RUNNER_ENV_FILES,
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
@@ -99,6 +108,16 @@ class RunnerSettings(BaseSettings):
         validation_alias="MAX_LOG_BYTES",
     )
     log_level: str = Field(default="INFO", validation_alias="LOG_LEVEL")
+
+    @field_validator("python_image", "node_image", "go_image")
+    @classmethod
+    def validate_docker_image(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not _DOCKER_IMAGE_RE.match(cleaned):
+            raise ValueError(
+                "Container image reference contains invalid or unsafe characters"
+            )
+        return cleaned
 
     @field_validator("runner_id")
     @classmethod

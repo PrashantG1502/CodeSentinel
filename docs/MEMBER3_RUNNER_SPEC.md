@@ -1,9 +1,7 @@
 # CodeSentinel — Member 3: Verification Runner Specification
 
-> **Status:** Draft — Awaiting Member 1 API endpoint agreement and team approval. 
-> This specification covers the local runner process that polls the backend and executes 
-> approved Python/pytest verification jobs in a disposable restricted environment. 
-> No application code is implemented; only runner process specifications and job schemas are defined.
+> **Status:** Deprecated Phase 0 Draft — Superseded by the canonical [`runner/`](../runner/README.md) (`codesentinel_runner`) package and [`contracts/codesentinel_contracts/runner.py`](../contracts/codesentinel_contracts/runner.py) (`/api/v1/runner/*`).
+> Retained only as historical reference for `member3_runner/runner.py`.
 
 ---
 

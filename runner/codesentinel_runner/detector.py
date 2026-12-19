@@ -63,6 +63,60 @@ SUPPORTED_CHECKS: dict[str, CheckSpec] = {
         image_field="go_image",
         command=("go", "test", "./..."),
     ),
+    "ruff_security": CheckSpec(
+        name="ruff_security",
+        language="python",
+        image_field="python_image",
+        command=(
+            "ruff",
+            "check",
+            "--select",
+            "S",
+            "--output-format",
+            "json",
+            "--cache-dir",
+            "/tmp/.ruff_cache",
+            ".",
+        ),
+    ),
+    "npm_audit": CheckSpec(
+        name="npm_audit",
+        language="node",
+        image_field="node_image",
+        command=("npm", "audit", "--json"),
+    ),
+    "secret_scan": CheckSpec(
+        name="secret_scan",
+        language="python",
+        image_field="python_image",
+        command=(
+            "python",
+            "-c",
+            (
+                "import json,os,re,sys;"
+                "pats=[('CS-SEC-AWS','AWS Access Key ID',re.compile(r'AKIA[0-9A-Z]{16}')),"
+                "('CS-SEC-GH','GitHub Token',re.compile(r'(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})')),"
+                "('CS-SEC-PK','Private Key Header',re.compile(r'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----')),"
+                "('CS-SEC-GOOGLE','Google API Key',re.compile(r'AIza[0-9A-Za-z_-]{35}'))];"
+                "skip={'.git','node_modules','.venv','dist','build','__pycache__'};"
+                "out=[];"
+                "\nfor r,ds,fs in os.walk('.'):\n"
+                " ds[:]=[d for d in ds if d not in skip]\n"
+                " for fn in fs:\n"
+                "  p=os.path.join(r,fn)[2:].replace(os.sep,'/')\n"
+                "  try:\n"
+                "   if os.path.getsize(p)>524288: continue\n"
+                "   txt=open(p,'r',encoding='utf-8',errors='ignore').read()\n"
+                "  except OSError: continue\n"
+                "  for idx,line in enumerate(txt.splitlines(),1):\n"
+                "   for rid,title,rx in pats:\n"
+                "    if rx.search(line):\n"
+                "     out.append({'rule_id':rid,'title':title,'file_path':p,'line':idx,'snippet':rx.sub('[REDACTED]',line)[:160]})\n"
+                "print(json.dumps({'scanner':'secret_scan','version':'1.0','findings':out[:100]}));"
+                "sys.exit(1 if out else 0)"
+            ),
+        ),
+    ),
 }
 
 

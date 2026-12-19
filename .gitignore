@@ -196,3 +196,5 @@ docs/coverage/
 # !.env.example
 # !docs/
 # !LICENSE
+
+.pytest-tmp-*/

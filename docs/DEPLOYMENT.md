@@ -180,4 +180,14 @@ flowchart TB
 
 ---
 
-*Last updated: Phase 0 documentation. No providers selected — all free-tier options listed for evaluation.*
+## 11. Runtime Security & Worker Constraints
+
+- **Single-worker backend process:** Run FastAPI with a single worker (`uvicorn app.main:app --host 127.0.0.1 --port 3001`, `--workers 1`). Rate limiting (`InMemoryRateLimiter`) and single-use OAuth state tracking (`_CONSUMED_OAUTH_STATES`) are process-local in-memory stores; startup validation fails fast if `WEB_CONCURRENCY > 1` or `UVICORN_WORKERS > 1`.
+- **Content Security Policy (CSP):**
+  - FastAPI attaches `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'` on `/api/` and `/health` responses.
+  - Production frontend builds (`npm run build`) inject a restrictive `<meta http-equiv="Content-Security-Policy">` tag (`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' [<VITE_API_BASE_URL origin>]; object-src 'none'; base-uri 'self'; form-action 'self' https://github.com https://accounts.google.com`).
+  - When serving `frontend/dist` behind a reverse proxy or static host, also emit the equivalent `Content-Security-Policy` HTTP header with `frame-ancestors 'none'` (since `<meta>` tags do not enforce `frame-ancestors`).
+
+---
+
+*Last updated: 2026-12-18.*

@@ -161,4 +161,46 @@ describe('useVerificationRunPolling', () => {
     unmount();
     expect(capturedSignal?.aborted).toBe(true);
   });
+
+  it('aborts prior run request and clears stale data when runId changes on navigation', async () => {
+    let firstSignal: AbortSignal | undefined;
+    const getRunDetail = vi.fn<VerificationGateway['getRunDetail']>((id, signal) => {
+      if (id === 'run-1') {
+        firstSignal = signal;
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      }
+      return Promise.resolve(
+        makeRunDetail({
+          id,
+          jobStatus: 'completed',
+          testOutcome: 'passed',
+        }),
+      );
+    });
+
+    const gateway = createMockGateway(getRunDetail);
+
+    const { result, rerender } = renderHook(
+      ({ runId }: { runId: string }) =>
+        useVerificationRunPolling({ runId, gateway, intervalMs: 1000 }),
+      { initialProps: { runId: 'run-1' } },
+    );
+
+    expect(firstSignal?.aborted).toBe(false);
+    rerender({ runId: 'run-2' });
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(firstSignal?.aborted).toBe(true);
+    expect(result.current.error).toBeNull();
+    expect(result.current.data?.id).toBe('run-2');
+    expect(result.current.isPolling).toBe(false);
+  });
 });

@@ -49,6 +49,63 @@
 | `GET` | `/api/findings` | Query findings (filter by run, severity, file) |
 | `PATCH` | `/api/findings/:id` | Update finding status (accept/dismiss) |
 
+### 2.5 Failure Analysis (Member 4 In-Process Service Contract)
+
+Member 1's API calls `backend.failure_analysis.analyze_failure_dict(payload)` (or `FailureAnalysisService.analyze(...)`) in-process using bounded test-failure data from the local isolated runner. `GEMINI_API_KEY` stays strictly server-side and is never exposed to the browser.
+
+**Request (`FailureAnalysisRequest`):**
+```json
+{
+  "run_id": "run_abc123",
+  "test_name": "tests/test_pricing.py::test_discount_total",
+  "failure_message": "AssertionError: assert 800 == 80.0",
+  "logs": "bounded runner stdout/stderr tail...",
+  "code_snippet": "minimal relevant snippet...",
+  "code_diff": "minimal relevant unified diff...",
+  "file_path": "src/pricing.py",
+  "language": "python",
+  "exit_code": 1
+}
+```
+- `test_name` is required (non-empty); at least one of `failure_message`, `logs`, `code_snippet`, or `code_diff` must be non-empty.
+- Inputs are scrubbed for secrets and truncated to bounded character limits (`ContextBounds`) before calling Gemini.
+
+**Response (`FailureAnalysisResponse`):**
+```json
+{
+  "status": "ok",
+  "run_id": "run_abc123",
+  "summary": "Concise explanation of the observed failure.",
+  "observed_evidence": [
+    { "fact": "AssertionError: assert 800 == 80.0", "source": "logs:L3" }
+  ],
+  "likely_cause": "Hypothesis explaining why the failure occurred.",
+  "alternative_causes": [],
+  "confidence": "medium",
+  "suggested_fix": {
+    "explanation": "What to change and why (for review only).",
+    "patch_diff": "--- a/src/pricing.py\n+++ b/src/pricing.py\n...",
+    "target_files": ["src/pricing.py"],
+    "requires_retest": true
+  },
+  "limitations": [
+    "Proposed explanation and patch are unverified until independently re-tested in the local isolated runner."
+  ],
+  "error": null,
+  "meta": {
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "truncated_fields": [],
+    "secrets_redacted": false,
+    "latency_ms": 412
+  }
+}
+```
+- `status` is `"ok"`, `"unavailable"`, or `"error"`.
+- `confidence` is `"high"`, `"medium"`, `"low"`, or `"none"` (when unavailable/error).
+- When `status` is `"unavailable"` or `"error"`, `suggested_fix` is `null` and `error` contains `{ "code": "...", "message": "...", "retryable": true|false }` with codes: `MISSING_API_KEY`, `QUOTA_EXCEEDED`, `TIMEOUT`, `PROVIDER_AUTH_ERROR`, `PROVIDER_ERROR`, `NETWORK_ERROR`, `MALFORMED_MODEL_OUTPUT`, or `INVALID_REQUEST`.
+- The model is **never** the source of truth for test pass/fail; `suggested_fix.patch_diff` is never auto-applied.
+
 ---
 
 ## 3. Request / Response Conventions (Proposed)
@@ -190,6 +247,16 @@ Authorization: Bearer <short-lived-callback-token>
 
 - [README.md](../README.md)
 - [docs/ARCHITECTURE.md](ARCHITECTURE.md) — Component boundaries
+### Implemented Impact & Risk Endpoint (`GET /api/v1/runs/{run_id}/impact`)
+
+- **Authorization:** Enforces run ownership (`401` / `403` when `auth_required=true`, `404` when run is missing).
+- **Supported source parsing:** Python (`.py`, `.pyi` via `ast.parse`) and TypeScript/JavaScript (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs` relative ES/CommonJS imports) when authorized GitHub source access is available for `run.commit_sha`.
+- **Relationships returned:** Distinguishes `direct_import` and `direct_test_import` (`high` confidence, line-numbered import evidence) from `inferred_test_naming` (`medium` confidence, module-stem matching).
+- **Deterministic risk score:** Heuristic `0–100` estimate (`is_estimate: true`) combining open/accepted findings (max 35), check failures (max 25), affected file & direct edge footprint (max 20), and security-sensitive path keywords (max 20), with explicit `confidence` (`high`/`medium`/`low`), `missing_evidence`, and `limitations`.
+- **Limitations:** File-level import parsing only (not a function-level call graph); unsupported languages, syntax errors, and unavailable GitHub source are reported explicitly in `unsupported_files` and `limitations` without fabricating edges.
+
+---
+
 - [docs/SECURITY.md](SECURITY.md) — Auth, runner tokens, rate limits
 - [docs/DATA_MODEL.md](DATA_MODEL.md) — Entity definitions
 - [docs/DECISIONS.md](DECISIONS.md) — Decision log

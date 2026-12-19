@@ -1,119 +1,180 @@
 # CodeSentinel
 
-> **Status: Documentation Phase (Phase 0)** — This repository currently contains project documentation only. No application code, dependencies, or infrastructure exist yet. See [docs/ROADMAP.md](docs/ROADMAP.md) for the implementation plan.
-
-**CodeSentinel** is a developer-facing **code verification / review workflow product** planned by a four-member team for a **~2-day MVP/demo**. Developers connect or submit code, automated checks run in an isolated local runner, results return to the web app, and the developer reviews findings and acts on them. Full requirements: [PRD.md](PRD.md).
+**CodeSentinel** is a full-stack code verification and AI-assisted triage platform. Developers submit a repository URL and pinned 40-character commit SHA, an isolated worker verifies checks in container isolation (`--network=none`, `--read-only`, `--cap-drop=ALL`), PostgreSQL persists structured runs and findings, and an anti-fabrication AI analyzer separates verified execution facts from AI suggestions.
 
 ---
 
-## 📖 Documentation Index
+## Architecture Overview
 
-| Document | Purpose |
-|---|---|
-| [PRD.md](PRD.md) | **Primary product-requirements reference** — vision, personas, journeys, functional/non-functional requirements, MVP scope, acceptance criteria |
-| [docs/PRODUCT.md](docs/PRODUCT.md) | Product analysis summary (see PRD.md for authoritative requirements) |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design, component responsibilities, trust boundaries, and data flow |
-| [docs/SECURITY.md](docs/SECURITY.md) | Security model, threat-aware requirements, and runner isolation |
-| [docs/DESIGN.md](docs/DESIGN.md) | Visual and interaction design direction (hybrid theme, dashboard-first) |
-| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Team development workflow, branching, and integration order |
-| [docs/TEAM.md](docs/TEAM.md) | Four-member responsibilities and coordination |
-| [docs/API.md](docs/API.md) | API contract planning (proposals — not yet approved) |
-| [docs/DATA_MODEL.md](docs/DATA_MODEL.md) | Data concepts, classification, and lifecycle questions |
-| [docs/TESTING.md](docs/TESTING.md) | Quality/verification strategy and MVP smoke-test checklist |
-| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Deployment and demo operations plan (₹0 / free-tier-first) |
-| [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) | Environment variable inventory (placeholders only) |
-| [docs/DECISIONS.md](docs/DECISIONS.md) | Decision log: Accepted, Provisional, and open decisions |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | Phased implementation plan with critical path |
-| [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) | Contribution and collaboration rules |
-| [AGENTS.md](AGENTS.md) | Instructions for AI coding agents (Antigravity) |
+| Component | Path | Stack | Responsibility |
+|---|---|---|---|
+| **Shared Contracts** | [contracts/](contracts/) | Python, Pydantic v2 | Shared enums (`JobStatus`, `TestOutcome`, `FindingSeverity`) & strict request/response models |
+| **Backend API** | [backend/](backend/) | FastAPI, SQLAlchemy 2.x, Alembic, PostgreSQL | Run orchestration, atomic `FOR UPDATE SKIP LOCKED` job claiming, JWT/session auth, findings triage, rate limiting, stale lease recovery |
+| **Isolated Runner** | [runner/](runner/) | Python, Git CLI, Docker CLI | Hardened `git clone --no-checkout`, pinned commit verification, fail-closed Docker sandbox execution |
+| **AI Analyzer** | [ai/](ai/) | Python, Pydantic, HTTPX | Deterministic fact extraction + grounded AI suggestions (`NoOpProvider`, `OpenAICompatibleProvider`, `GeminiProvider`) |
+| **Frontend UI** | [frontend/](frontend/) | React 19, TypeScript, Vite | Hybrid light/dark UI matching [docs/DESIGN.md](docs/DESIGN.md) routes (`/`, `/run/new`, `/run/:id`, `/settings`, `/signin`) |
+
+Detailed integration status: [TEAM_INTEGRATION_PLAN.md](TEAM_INTEGRATION_PLAN.md).
 
 ---
 
-## 🎯 Problem & Intended Users
+## Prerequisites
 
-**Problem:** Developers and teams lack a lightweight, transparent workflow to submit code, run automated verification checks, and review actionable findings without heavy enterprise tooling.
-
-**Intended users (Proposed):**
-- **Developer (primary):** Submits or connects code and reviews verification findings.
-- **Team lead / reviewer (secondary):** Oversees verification runs and acts on results. *(Role model TBD — see [docs/PRODUCT.md](docs/PRODUCT.md))*.
-
-> [!IMPORTANT]
-> Detailed product behavior beyond the core workflow is **Proposed for team confirmation**, not settled. See [docs/PRODUCT.md](docs/PRODUCT.md) for the full list of assumptions.
+- **Python** `>= 3.11` (verified with `3.13.17`)
+- **PostgreSQL** `>= 14` (verified with `PostgreSQL 17.12`)
+- **Node.js** `>= 20` & `npm`
+- **Git CLI**
+- **Docker Engine / Docker Desktop** *(required on the runner host for live container execution; without Docker, the runner fails closed with `SANDBOX_UNAVAILABLE` and never runs untrusted code on the host)*
 
 ---
 
-## 🔄 Core Workflow (Proposed)
+## Windows PowerShell Setup
 
-```mermaid
-flowchart LR
-    A[Developer connects or submits code] --> B[Sign in Google / GitHub]
-    B --> C[Verification request created]
-    C --> D[local isolated runner executes checks]
-    D --> E[Results returned to online API]
-    E --> F[Developer reviews findings]
-    F --> G[Developer acts on findings]
+### 1. Environment Configuration
+Never commit `.env`, `.env.local`, or `backend\.env`. The backend loads environment files deterministically using absolute paths (independent of working directory) with explicit precedence:
+
+1. Process/shell environment variables (`$env:...`) — highest precedence
+2. `backend\.env`
+3. `.env.local` (repository root)
+4. `.env` (repository root)
+
+Copy placeholders cleanly if setting up from scratch:
+
+```powershell
+Copy-Item .env.example backend\.env
+Copy-Item frontend\.env.example frontend\.env.local
 ```
 
-*This is the agreed direction. Detailed per-step behavior is TBD — see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).*
+Verify configuration and PostgreSQL connectivity safely (prints dialect, driver, host, port, and database name without exposing credentials):
+
+```powershell
+.\.venv\Scripts\python.exe -m app.core.config --check-db
+```
+
+Minimum required variables in `.env` for local backend/runner execution:
+
+```dotenv
+DATABASE_URL=postgresql+psycopg://postgres:your-postgres-password@localhost:5432/codesentinel
+RUNNER_AUTH_TOKEN=replace-with-strong-32-char-runner-secret
+JWT_SECRET=replace-with-strong-32-char-jwt-secret
+CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173
+AUTH_REQUIRED=false
+AI_ENABLED=true
+AI_PROVIDER=noop
+```
+
+`AUTH_REQUIRED=false` is for local demo use only. Set `ENVIRONMENT=production` and `AUTH_REQUIRED=true` for deployed production; startup rejects production configuration that disables authentication.
+
+Optional external integrations (leave blank if unused; the backend reports unconfigured OAuth honestly as `503 OAUTH_NOT_CONFIGURED`):
+- OAuth: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`
+- External AI: `AI_PROVIDER=openai` (or `gemini`), `AI_API_KEY`, `AI_MODEL`
+
+### 2. Install Python Packages (`contracts`, `ai`, `backend`, `runner`)
+
+```powershell
+# Shared contracts
+python -m venv contracts\.venv
+.\contracts\.venv\Scripts\python.exe -m pip install -e "contracts[dev]"
+
+# AI analyzer
+python -m venv ai\.venv
+.\ai\.venv\Scripts\python.exe -m pip install -e contracts
+.\ai\.venv\Scripts\python.exe -m pip install -e "ai[dev]"
+
+# Backend
+python -m venv backend\.venv
+.\backend\.venv\Scripts\python.exe -m pip install -e contracts
+.\backend\.venv\Scripts\python.exe -m pip install --no-deps -e ai
+.\backend\.venv\Scripts\python.exe -m pip install -e "backend[dev]"
+
+# Runner
+python -m venv runner\.venv
+.\runner\.venv\Scripts\python.exe -m pip install -e contracts
+.\runner\.venv\Scripts\python.exe -m pip install -e "runner[dev]"
+
+# Deprecated Phase 0 draft runner test suite (tests/ + member3_runner/; use runner/ for backend integration)
+python -m venv member3_runner\.venv
+.\member3_runner\.venv\Scripts\python.exe -m pip install -r tests\requirements.txt
+```
+
+### 3. Install Frontend Dependencies
+
+```powershell
+npm --prefix frontend install
+```
+
+### 4. Create Database & Run Alembic Migrations
+
+```powershell
+createdb -h localhost -p 5432 -U postgres codesentinel
+cd backend
+.\.venv\Scripts\alembic.exe upgrade head
+cd ..
+```
+
+*(To seed demo data locally, submit a run via `POST /api/v1/runs` or the UI at `http://localhost:3000/run/new` — no fake static rows are inserted.)*
 
 ---
 
-## 🏗 High-Level Architecture (Direction)
+## Startup Commands (Three Terminals)
 
-- **Web application** (browser UI) — dashboard-first, hybrid visual theme
-- **Online API** — handles requests, auth, and result delivery
-- **local isolated runner** — executes untrusted code checks, isolated from the host (Option A direction)
-- **Data store** — *TBD, not selected*
+**Terminal 1 — FastAPI Backend (`http://localhost:3001`):**
+```powershell
+# From repository root (or inside backend\ without --app-dir):
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 3001
+```
 
-Full detail with Mermaid diagrams: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+**Terminal 2 — Frontend UI (`http://localhost:3000`):**
+```powershell
+cd frontend
+npm run dev
+```
 
----
-
-## ⚙️ Prerequisites & Setup
-
-> [!WARNING]
-> **No implementation exists yet.** Prerequisites, stack, and run commands are **not yet decided**. Do not run anything from this section.
-
-- **Prerequisites:** TBD after stack decision — see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-- **Setup:** Placeholder — no `install` / `run` commands yet. Will be documented once implementation begins.
-- **Environment variables:** See [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) (placeholder template at [.env.example](.env.example)).
-
----
-
-## 👥 Team & Contribution
-
-- **Four members** — see ownership matrix in [docs/TEAM.md](docs/TEAM.md) *(Member 1–4 placeholders pending confirmation)*.
-- Contribution rules: [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md).
-- Development workflow: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+**Terminal 3 — Isolated Runner Worker (on a Docker-enabled host):**
+```powershell
+cd runner
+$env:RUNNER_AUTH_TOKEN = "your-matching-runner-secret"
+..\.venv\Scripts\python.exe -m codesentinel_runner
+```
 
 ---
 
-## 📌 Current Project Status
+## Testing Commands (Windows PowerShell)
 
-| Item | Status |
-|---|---|
-| Documentation foundation | ✅ Created (Phase 0) |
-| Stack selection | ⏳ TBD — awaiting team approval |
-| Application code | ❌ Not started (gated on team approval) |
-| Dependencies / scaffolding | ❌ Not installed (per Phase 0 restrictions) |
-| Runner implementation | ❌ Not started (direction agreed: Option A) |
-| UI/UX design (Stitch) | ⏳ Not started (workflow agreed) |
+**Ordinary Backend Tests (SQLite fallback when `TEST_DATABASE_URL` is unset; PostgreSQL-only tests skip cleanly):**
+```powershell
+.\.venv\Scripts\python.exe -m pytest backend\tests -v
+```
 
----
-
-## 🧭 Next Steps
-
-1. **Team review** of all docs in this repo (Phase 0 gate) — see checklist in [docs/DECISIONS.md](docs/DECISIONS.md).
-2. Resolve **open decisions** listed in [docs/DECISIONS.md](docs/DECISIONS.md).
-3. Lock documentation baseline, then begin **implementation phase** in the order defined by [docs/ROADMAP.md](docs/ROADMAP.md).
+**PostgreSQL Integration Tests (Requires a dedicated test database, distinct from `backend\.env` `DATABASE_URL`; can also be placed in `.env.test.local`):**
+```powershell
+$env:TEST_DATABASE_URL = "postgresql+psycopg://postgres:your-test-password@localhost:5432/codesentinel_test"
+.\.venv\Scripts\python.exe -m pytest backend\tests -v
+Remove-Item Env:TEST_DATABASE_URL
+```
 
 ---
 
-## 📄 License
+## Demo Workflow & Judge Presentation Script (~3 Minutes)
+
+1. **Architecture & Readiness (0:00–0:30):** Open `http://localhost:3000`. Point out `api: ready` backed by live PostgreSQL `/health`, theme switcher (`light`/`dark`/`system`), and clean separation between `contracts`, `backend`, `runner`, `ai`, and `frontend`.
+2. **Submit Verification Run (0:30–1:15):** Click **New Verification Run** (`/run/new`), enter a valid `https://...` repository URL and full 40-char `commit_sha`, and select allowlisted checks (`pytest`). Explain why embedded credentials in repo URLs and partial commit hashes are rejected client- and server-side (`422`).
+3. **Live Runner Claim & Fail-Closed Security (1:15–2:00):** Explain how the runner claims jobs atomically via PostgreSQL `FOR UPDATE SKIP LOCKED`, checks out the exact pinned commit with Git hooks & symlinks disabled, and runs only allowlisted commands in `--network=none`, `--read-only`, `--cap-drop=ALL` containers (failing closed with `SANDBOX_UNAVAILABLE` when Docker Engine is absent).
+4. **Results, Findings Triage & Honest AI Separation (2:00–2:45):** On `/run/:id`, show `job_status` (`completed`) vs `test_outcome` (`failed`), bounded logs, **AI Triage & Grounded Facts** (verified execution facts kept separate from `[AI Suggestion]` outputs), and click **Inspect → Accept Fix / Dismiss** persisted via `PATCH /api/v1/findings/{finding_id}`.
+5. **Security Highlights (2:45–3:00):** Highlight `AUTH_REQUIRED` JWT/HttpOnly cookies, per-user/workspace ownership (`401`/`403`), stale runner lease recovery, rate limiting (`429`), and secret scrubbing across logs.
+
+---
+
+## Known Limitations & Troubleshooting
+
+- **Docker Engine Not Installed:** Live container runs require Docker Engine / Docker Desktop (`docker info` healthy) with `python:3.12-slim`, `node:20-slim`, and `golang:1.22-alpine` pre-pulled. Without Docker, `RunnerWorker` refuses host execution (`SANDBOX_UNAVAILABLE`).
+- **OAuth Redirects Return `503 OAUTH_NOT_CONFIGURED`:** Expected when `GOOGLE_CLIENT_ID`/`SECRET` or `GITHUB_CLIENT_ID`/`SECRET` are omitted. Configure valid OAuth app credentials in `.env` to activate real provider login redirects.
+- **Database Connection Refused (`503 DATABASE_UNAVAILABLE`):** Verify PostgreSQL is running on `5432` and `DATABASE_URL` in `.env` uses `postgresql+psycopg://...`.
+
+---
+
+## License
 
 **MIT License** — See the [LICENSE](LICENSE) file at the repository root for the full license text.
 
-*Copyright (c) 2026 [Copyright Holder].*
-
----
-*Phase 0: Documentation before implementation. This README is the entry point — start here, then follow the links above.*",
+*Copyright (c) 2026 CodeSentinel Contributors.*

@@ -31,6 +31,7 @@ from codesentinel_runner.detector import (
     UnsupportedCheckError,
     resolve_check_plan,
 )
+from codesentinel_runner.findings_parser import extract_findings_from_results
 from codesentinel_runner.logging import sanitize_log_text
 from codesentinel_runner.sandbox import (
     DockerSandboxExecutor,
@@ -214,13 +215,45 @@ class RunnerWorker:
 
             heartbeat.start()
 
+            source_auth: Optional[tuple[str, str]] = None
+            fetch_auth_fn = getattr(self._api_client, "fetch_source_auth", None)
+            if callable(fetch_auth_fn):
+                try:
+                    source_auth = fetch_auth_fn(run.run_id)
+                except RunnerApiError as exc:
+                    self._submit_failure(
+                        run=run,
+                        started_at=started_at,
+                        job_status=JobStatus.FAILED,
+                        test_outcome=TestOutcome.ERROR,
+                        error_code="SOURCE_AUTH_FAILED",
+                        error_message=str(exc),
+                    )
+                    return
+
             try:
-                self._workspace.clone_and_checkout(
-                    repo_url=run.repo_url,
-                    commit_sha=run.commit_sha,
-                    repo_dir=repo_dir,
-                    empty_hooks_dir=empty_hooks_dir,
-                )
+                if source_auth is not None:
+                    self._workspace.clone_and_checkout(
+                        repo_url=run.repo_url,
+                        commit_sha=run.commit_sha,
+                        repo_dir=repo_dir,
+                        empty_hooks_dir=empty_hooks_dir,
+                        git_auth=source_auth,
+                    )
+                else:
+                    self._workspace.clone_and_checkout(
+                        repo_url=run.repo_url,
+                        commit_sha=run.commit_sha,
+                        repo_dir=repo_dir,
+                        empty_hooks_dir=empty_hooks_dir,
+                    )
+                if run.candidate_patch_diff:
+                    self._workspace.apply_candidate_patch(
+                        repo_dir=repo_dir,
+                        empty_hooks_dir=empty_hooks_dir,
+                        unified_diff=run.candidate_patch_diff,
+                        patch_file_path=run_root / "candidate.patch",
+                    )
             except WorkspaceError as exc:
                 self._submit_failure(
                     run=run,
@@ -390,6 +423,8 @@ class RunnerWorker:
                 error_code = None
                 error_message = None
 
+            extracted_findings = extract_findings_from_results(exec_results)
+
             self._submit_payload(
                 run.run_id,
                 RunnerResultSubmissionRequest(
@@ -399,7 +434,7 @@ class RunnerWorker:
                     test_outcome=test_outcome,
                     summary=summary,
                     checks=test_checks,
-                    findings=[],
+                    findings=extracted_findings,
                     logs_excerpt=logs_excerpt,
                     logs_truncated=logs_truncated,
                     metrics=RunMetrics(
@@ -408,7 +443,7 @@ class RunnerWorker:
                         checks_passed=passed_count,
                         checks_failed=failed_count,
                         checks_error=error_count,
-                        findings_count=0,
+                        findings_count=len(extracted_findings),
                     ),
                     error_code=error_code,
                     error_message=error_message,

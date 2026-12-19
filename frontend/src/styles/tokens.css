@@ -1,69 +1,85 @@
-/* CodeSentinel Hybrid Design System Tokens
- * Direction: Dark navigation/sidebar, light content surfaces, restrained blue accent.
- * Designed for developer clarity and future Stitch refinement without structural rewrites.
+/* CodeSentinel — Stitch "Quiet Luxury × Developer Intelligence" Design Tokens
+ * Warm soft-porcelain & midnight-ink light mode + layered smoky-navy dark mode.
  */
-:root {
-  /* Typography */
-  --font-sans: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+
+:root,
+[data-theme="light"] {
+  --font-serif: "Crimson Pro", Georgia, "Times New Roman", serif;
+  --font-sans: "Commissioner", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "Source Code Pro", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   --text-xs: 0.75rem;
-  --text-sm: 0.875rem;
-  --text-base: 0.9375rem;
-  --text-lg: 1.125rem;
-  --text-xl: 1.375rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.875rem;
+  --text-lg: 1rem;
+  --text-xl: 1.5rem;
+  --text-2xl: 1.875rem;
 
   --leading-tight: 1.25;
   --leading-normal: 1.5;
   --leading-relaxed: 1.6;
 
-  /* Dark Navigation / Sidebar Tokens */
-  --sidebar-bg: #0f1115;
-  --sidebar-surface: #181a1f;
-  --sidebar-hover: #23262d;
-  --sidebar-active: #1e293b;
-  --sidebar-border: #2d3139;
-  --sidebar-text: #eaeef4;
-  --sidebar-text-muted: #9aa3ad;
+  /* Warm Porcelain Light Theme */
+  --bg-primary: #faf8f4;
+  --bg-secondary: #f4f1ea;
+  --bg-tertiary: #edeae1;
+  --bg-elevated: #faf8f4;
+  --text-primary: #141c28;
+  --text-secondary: #465060;
+  --text-muted: #667082;
+  --border-subtle: #cfcac0;
+  --border-strong: #b6afa2;
+  --border-focus: #2b547e;
+  --accent-primary: #2b547e;
+  --on-accent-primary: #faf8f4;
+  --accent-primary-hover: #1f3e5e;
+  --accent-primary-soft: #dde5ee;
+  --accent-primary-border: #b8c9dc;
+  --accent-success: #346b55;
+  --accent-warning: #8f6224;
+  --accent-error: #9e4438;
+  --accent-info: #2b547e;
+  --shadow-sm: 0 1px 2px rgba(17, 24, 36, 0.04);
+  --shadow-md: 0 4px 16px rgba(17, 24, 36, 0.07);
+  --shadow-lg: 0 12px 32px rgba(17, 24, 36, 0.14);
+  --shadow-drawer: 0 12px 32px rgba(11, 15, 23, 0.36);
 
-  /* Light Content Surface Tokens */
-  --bg-canvas: #f6f7f9;
-  --bg-surface: #ffffff;
-  --bg-subtle: #edeff3;
-  --bg-code: #f8fafc;
-  --text-primary: #111315;
-  --text-secondary: #4b5159;
-  --text-muted: #666e7a;
-  --border-subtle: #dfe2e8;
-  --border-strong: #c8cdd6;
+  /* Midnight Ink Navigation Rail */
+  --sidebar-bg: #111824;
+  --sidebar-surface: #151c28;
+  --sidebar-hover: #1b2432;
+  --sidebar-active: #232e3f;
+  --sidebar-border: #2a3546;
+  --sidebar-text: #edeae1;
+  --sidebar-text-muted: #a5b0c0;
 
-  /* Restrained Blue Accent */
-  --accent-primary: #2563eb;
-  --accent-primary-hover: #1d4ed8;
-  --accent-primary-soft: #eff6ff;
-  --accent-primary-border: #bfdbfe;
-  --border-focus: #3b82f6;
+  --bg-canvas: var(--bg-secondary);
+  --bg-surface: var(--bg-primary);
+  --bg-subtle: var(--bg-tertiary);
+  /* Dark code/log panels even in Light mode for developer readability */
+  --bg-code: #151c28;
+  --fg-code: #e6e4df;
 
-  /* Semantic Status Colors */
-  --status-success-fg: #047857;
-  --status-success-bg: #ecfdf5;
-  --status-success-border: #a7f3d0;
+  /* Calm Semantic Status Signals */
+  --status-success-fg: #1e4636;
+  --status-success-bg: #dfece6;
+  --status-success-border: #b5d4c5;
 
-  --status-warning-fg: #b45309;
-  --status-warning-bg: #fffbeb;
-  --status-warning-border: #fde68a;
+  --status-warning-fg: #5c3d12;
+  --status-warning-bg: #f4e8d4;
+  --status-warning-border: #dec69f;
 
-  --status-error-fg: #b91c1c;
-  --status-error-bg: #fef2f2;
-  --status-error-border: #fecaca;
+  --status-error-fg: #69261d;
+  --status-error-bg: #f5dfdc;
+  --status-error-border: #dfb3ad;
 
-  --status-info-fg: #0369a1;
-  --status-info-bg: #f0f9ff;
-  --status-info-border: #bae6fd;
+  --status-info-fg: #1a2b3e;
+  --status-info-bg: #dde5ee;
+  --status-info-border: #b8c9dc;
 
-  --status-neutral-fg: #374151;
-  --status-neutral-bg: #f3f4f6;
-  --status-neutral-border: #d1d5db;
+  --status-neutral-fg: #465060;
+  --status-neutral-bg: #e5e1d6;
+  --status-neutral-border: #cfcac0;
 
   /* Spacing Scale */
   --space-1: 0.25rem;
@@ -75,21 +91,75 @@
   --space-8: 2rem;
 
   /* Border Radius */
-  --radius-sm: 4px;
+  --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 12px;
   --radius-full: 9999px;
 
-  /* Shadows */
-  --shadow-sm: 0 1px 2px rgba(17, 19, 21, 0.05);
-  --shadow-md: 0 4px 12px rgba(17, 19, 21, 0.08);
-  --shadow-drawer: 0 12px 32px rgba(0, 0, 0, 0.32);
-
   /* Layout Dimensions */
-  --sidebar-width: 248px;
+  --sidebar-width: 240px;
   --header-height: 60px;
-  --content-max-width: 1280px;
+  --content-max-width: 1440px;
 
   /* Motion */
-  --transition-fast: 150ms ease;
+  --transition-fast: 120ms ease-out;
+}
+
+[data-theme="dark"] {
+  --bg-primary: #1b2432;
+  --bg-secondary: #0f141d;
+  --bg-tertiary: #151c28;
+  --bg-elevated: #232e3f;
+  --text-primary: #e6e4df;
+  --text-secondary: #a5b0c0;
+  --text-muted: #7a8699;
+  --border-subtle: #2a3546;
+  --border-strong: #39485e;
+  --border-focus: #84acd4;
+  --accent-primary: #84acd4;
+  --on-accent-primary: #0b1a2b;
+  --accent-primary-hover: #9bc0e2;
+  --accent-primary-soft: #233346;
+  --accent-primary-border: #395574;
+  --accent-success: #7bb59c;
+  --accent-warning: #d4a96a;
+  --accent-error: #d6857a;
+  --accent-info: #84acd4;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.36);
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.55);
+
+  --sidebar-bg: #0b0f17;
+  --sidebar-surface: #151c28;
+  --sidebar-hover: #1b2432;
+  --sidebar-active: #232e3f;
+  --sidebar-border: #2a3546;
+  --sidebar-text: #e6e4df;
+  --sidebar-text-muted: #a5b0c0;
+
+  --bg-canvas: var(--bg-secondary);
+  --bg-surface: var(--bg-primary);
+  --bg-subtle: var(--bg-tertiary);
+  --bg-code: #0b0f17;
+  --fg-code: #e6e4df;
+
+  --status-success-fg: #cde5da;
+  --status-success-bg: #1c3b2f;
+  --status-success-border: #2f5e4b;
+
+  --status-warning-fg: #f0dec0;
+  --status-warning-bg: #3b2d17;
+  --status-warning-border: #5c4623;
+
+  --status-error-fg: #f2d2ce;
+  --status-error-bg: #40201c;
+  --status-error-border: #69342d;
+
+  --status-info-fg: #dce8f5;
+  --status-info-bg: #233346;
+  --status-info-border: #395574;
+
+  --status-neutral-fg: #a5b0c0;
+  --status-neutral-bg: #232e3f;
+  --status-neutral-border: #2a3546;
 }

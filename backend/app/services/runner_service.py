@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Optional
 from uuid import UUID, uuid4
 
@@ -20,8 +20,12 @@ from codesentinel_contracts import (
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings
 from app.core.errors import ConflictError
-from app.db.models import RunResult, VerificationRun, utc_now
+from app.core.security import decrypt_provider_token
+from app.db.models import CandidatePatch, GeneratedTest, GitHubConnection, RunResult, VerificationRun, utc_now
+from app.schemas import RunnerSourceAuthResponse
+from app.services import findings_service, github_service
 from app.services.runs_service import compute_payload_digest, get_run_or_404
 
 
@@ -50,10 +54,58 @@ def _validate_runner_ownership(run: VerificationRun, runner_id: str) -> None:
         )
 
 
+def sweep_stale_leases(
+    db: Session,
+    *,
+    now: Optional[datetime] = None,
+) -> list[UUID]:
+    """Transition active runs with expired runner leases safely to timed_out."""
+    cutoff = now or utc_now()
+    stale_runs = (
+        db.execute(
+            select(VerificationRun)
+            .where(
+                VerificationRun.job_status.in_(
+                    [JobStatus.CLAIMED.value, JobStatus.RUNNING.value]
+                ),
+                VerificationRun.lease_expires_at.is_not(None),
+                VerificationRun.lease_expires_at < cutoff,
+                VerificationRun.cancel_requested.is_(False),
+            )
+            .with_for_update(skip_locked=True)
+        )
+        .scalars()
+        .all()
+    )
+    if not stale_runs:
+        return []
+
+    swept_ids: list[UUID] = []
+    for run in stale_runs:
+        run.job_status = JobStatus.TIMED_OUT.value
+        run.test_outcome = TestOutcome.ERROR.value
+        run.error_code = "LEASE_EXPIRED"
+        run.error_message = "Runner lease expired before verification results were submitted."
+        run.completed_at = cutoff
+        run.lease_expires_at = None
+        run.updated_at = cutoff
+        swept_ids.append(run.id)
+
+    db.commit()
+    return swept_ids
+
+
 def claim_next_run(
-    db: Session, payload: RunnerClaimRequest, lease_seconds: int
+    db: Session,
+    payload: RunnerClaimRequest,
+    lease_seconds: int,
+    *,
+    sweep_stale: bool = False,
 ) -> RunnerClaimResponse:
     """Atomically claim the oldest queued run using FOR UPDATE SKIP LOCKED."""
+    if sweep_stale:
+        sweep_stale_leases(db)
+
     stmt = (
         select(VerificationRun)
         .where(VerificationRun.job_status == JobStatus.QUEUED.value)
@@ -77,6 +129,33 @@ def claim_next_run(
     db.commit()
     db.refresh(run)
 
+    candidate_patch = db.execute(
+        select(CandidatePatch).where(CandidatePatch.candidate_run_id == run.id)
+    ).scalar_one_or_none()
+    verified_patch_diff: Optional[str] = None
+    if candidate_patch is not None:
+        from app.services.patch_service import compute_diff_digest
+
+        if (
+            candidate_patch.status == "verifying"
+            and candidate_patch.baseline_commit_sha == run.commit_sha
+            and compute_diff_digest(candidate_patch.unified_diff) == candidate_patch.diff_digest
+        ):
+            verified_patch_diff = candidate_patch.unified_diff
+    else:
+        gen_test = db.execute(
+            select(GeneratedTest).where(GeneratedTest.candidate_run_id == run.id)
+        ).scalar_one_or_none()
+        if gen_test is not None:
+            from app.services.test_intelligence_service import compute_content_digest
+
+            if (
+                gen_test.status == "verifying"
+                and gen_test.baseline_commit_sha == run.commit_sha
+                and compute_content_digest(gen_test.test_code) == gen_test.content_digest
+            ):
+                verified_patch_diff = gen_test.unified_diff
+
     return RunnerClaimResponse(
         claimed=True,
         run=ClaimedRunPayload(
@@ -88,6 +167,7 @@ def claim_next_run(
             timeout_seconds=run.timeout_seconds,
             claimed_at=run.claimed_at or now,
             lease_expires_at=run.lease_expires_at or lease_expires_at,
+            candidate_patch_diff=verified_patch_diff,
         ),
     )
 
@@ -269,6 +349,21 @@ def submit_results(
     run.lease_expires_at = None
     run.updated_at = now
 
+    findings_service.persist_runner_findings(
+        db,
+        run_id=run.id,
+        findings=serialized_findings,
+        now=now,
+    )
+    from app.services.test_intelligence_service import record_test_observations_for_run
+
+    record_test_observations_for_run(
+        db,
+        run=run,
+        checks=serialized_checks,
+        findings=serialized_findings,
+    )
+
     db.commit()
     db.refresh(result_row)
 
@@ -283,4 +378,51 @@ def submit_results(
             received_at=result_row.received_at,
         ),
         False,
+    )
+
+
+def issue_runner_source_auth(
+    db: Session,
+    *,
+    run_id: UUID,
+    runner_id: str,
+    settings: Settings,
+) -> RunnerSourceAuthResponse:
+    """Issue short-lived Git clone credentials strictly to the runner owning an active run."""
+    run = get_run_or_404(db, run_id)
+    _validate_runner_ownership(run, runner_id)
+    if run.job_status not in {JobStatus.CLAIMED.value, JobStatus.RUNNING.value}:
+        raise ConflictError(
+            f"Run {run_id} is in status '{run.job_status}' and cannot retrieve source credentials.",
+            code="INVALID_STATE_TRANSITION",
+        )
+
+    if run.owner_user_id is None:
+        return RunnerSourceAuthResponse(authenticated=False)
+
+    gh_parts = github_service.parse_github_repo_full_name(run.repo_url, settings=settings)
+    if gh_parts is None:
+        return RunnerSourceAuthResponse(authenticated=False)
+
+    conn = db.execute(
+        select(GitHubConnection).where(GitHubConnection.user_id == run.owner_user_id)
+    ).scalar_one_or_none()
+    if conn is None:
+        return RunnerSourceAuthResponse(authenticated=False)
+
+    token = decrypt_provider_token(
+        token_blob=conn.encrypted_access_token,
+        secret=settings.get_github_token_encryption_secret(),
+    )
+    github_service.verify_repository_access(
+        token=token,
+        owner=gh_parts[0],
+        repo=gh_parts[1],
+        settings=settings,
+    )
+    return RunnerSourceAuthResponse(
+        authenticated=True,
+        provider="github",
+        username="x-access-token",
+        access_token=token,
     )

@@ -11,7 +11,12 @@ from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.core.config import ConfigurationError, Settings, redact_database_url
+from app.core.config import (
+    ConfigurationError,
+    Settings,
+    describe_database_configuration,
+    redact_database_url,
+)
 from app.core.errors import DatabaseUnavailableError
 
 logger = logging.getLogger(__name__)
@@ -54,7 +59,13 @@ def ensure_session_factory(request: Request) -> sessionmaker[Session]:
     try:
         engine = build_engine(settings)
     except ConfigurationError as exc:
-        logger.error("Database configuration error: %s", exc)
+        diag = describe_database_configuration(settings)
+        logger.error(
+            "Database configuration error (source=%s, present_env_files=%s): %s",
+            diag["database_url_source"],
+            diag["env_files_present"],
+            exc,
+        )
         raise DatabaseUnavailableError(str(exc)) from exc
 
     session_factory = build_session_factory(engine)
@@ -78,12 +89,21 @@ def get_db(request: Request) -> Generator[Session, None, None]:
 
 def check_database_readiness(request: Request) -> None:
     """Verify PostgreSQL connectivity via SELECT 1."""
+    settings: Settings = request.app.state.settings
     session_factory = ensure_session_factory(request)
     session = session_factory()
     try:
         session.execute(text("SELECT 1"))
     except SQLAlchemyError as exc:
-        logger.error("Database readiness check failed: %s", type(exc).__name__)
+        diag = describe_database_configuration(settings)
+        logger.error(
+            "Database readiness check failed (source=%s, host=%s, port=%s, db=%s): %s",
+            diag["database_url_source"],
+            diag["host"],
+            diag["port"],
+            diag["database"],
+            type(exc).__name__,
+        )
         raise DatabaseUnavailableError(
             "PostgreSQL readiness check failed. Verify DATABASE_URL and database availability."
         ) from exc

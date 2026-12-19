@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 import shutil
 import stat
 import subprocess
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Optional
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from codesentinel_contracts.validators import validate_commit_sha, validate_repo_url
 
-from codesentinel_runner.logging import sanitize_log_text
+from codesentinel_runner.logging import register_redacted_secret, sanitize_log_text
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +39,11 @@ def _handle_remove_readonly(
         pass
 
 
-def _minimal_git_env() -> dict[str, str]:
+def _minimal_git_env(
+    *,
+    git_auth: Optional[tuple[str, str]] = None,
+    repo_url: Optional[str] = None,
+) -> dict[str, str]:
     """Build a minimal environment for git without exposing runner/host secrets."""
     env: dict[str, str] = {
         "GIT_TERMINAL_PROMPT": "0",
@@ -49,6 +55,22 @@ def _minimal_git_env() -> dict[str, str]:
         val = os.environ.get(key)
         if val:
             env[key] = val
+
+    if git_auth is not None and repo_url:
+        username, token = git_auth
+        parsed = urlsplit(repo_url.strip())
+        if parsed.scheme.lower() in {"http", "https"} and parsed.netloc:
+            register_redacted_secret(token)
+            raw_pair = f"{username}:{token}".encode("utf-8")
+            encoded_basic = base64.b64encode(raw_pair).decode("ascii")
+            register_redacted_secret(encoded_basic)
+            origin = f"{parsed.scheme.lower()}://{parsed.netloc}/"
+            env["GIT_CONFIG_COUNT"] = "2"
+            env["GIT_CONFIG_KEY_0"] = f"http.{origin}.extraheader"
+            env["GIT_CONFIG_VALUE_0"] = f"Authorization: Basic {encoded_basic}"
+            env["GIT_CONFIG_KEY_1"] = "credential.helper"
+            env["GIT_CONFIG_VALUE_1"] = ""
+
     return env
 
 
@@ -96,6 +118,8 @@ class GitWorkspaceManager:
         *,
         empty_hooks_dir: Path,
         cwd: Path | None = None,
+        git_auth: Optional[tuple[str, str]] = None,
+        repo_url: Optional[str] = None,
     ) -> str:
         cmd = [
             self._git_binary,
@@ -117,7 +141,7 @@ class GitWorkspaceManager:
             completed = subprocess.run(
                 cmd,
                 cwd=cwd,
-                env=_minimal_git_env(),
+                env=_minimal_git_env(git_auth=git_auth, repo_url=repo_url),
                 capture_output=True,
                 text=True,
                 timeout=self._clone_timeout_seconds,
@@ -164,6 +188,7 @@ class GitWorkspaceManager:
         commit_sha: str,
         repo_dir: Path,
         empty_hooks_dir: Path,
+        git_auth: Optional[tuple[str, str]] = None,
     ) -> str:
         """Clone repository with hooks/symlinks disabled and checkout exact commit_sha."""
         try:
@@ -185,6 +210,8 @@ class GitWorkspaceManager:
                 str(repo_dir),
             ],
             empty_hooks_dir=empty_hooks_dir,
+            git_auth=git_auth,
+            repo_url=safe_url,
         )
 
         self._run_git(
@@ -205,6 +232,120 @@ class GitWorkspaceManager:
 
         self._reject_symlinks(repo_dir)
         return checked_out_sha
+
+    @staticmethod
+    def validate_unified_diff(unified_diff: str) -> list[str]:
+        """Validate unified diff headers against path traversal, .git edits, and unsafe paths."""
+        if not unified_diff or not unified_diff.strip():
+            raise WorkspaceError(
+                "Candidate patch diff cannot be empty.",
+                error_code="PATCH_APPLY_FAILED",
+            )
+        if "\x00" in unified_diff:
+            raise WorkspaceError(
+                "Candidate patch diff contains invalid null bytes.",
+                error_code="PATCH_APPLY_FAILED",
+            )
+        if len(unified_diff.encode("utf-8")) > 200_000:
+            raise WorkspaceError(
+                "Candidate patch diff exceeds maximum 200,000-byte limit.",
+                error_code="PATCH_APPLY_FAILED",
+            )
+
+        touched_paths: list[str] = []
+
+        def _unquote(tok: str) -> str:
+            if len(tok) >= 2 and tok[0] == '"' and tok[-1] == '"':
+                return tok[1:-1]
+            return tok
+
+        def _check_candidate(raw_candidate: str) -> None:
+            norm = _unquote(raw_candidate).replace("\\", "/")
+            if (
+                not norm
+                or norm.startswith("/")
+                or (len(norm) >= 2 and norm[1] == ":")
+                or norm.startswith("..")
+                or "/../" in norm
+                or norm == ".git"
+                or norm.startswith(".git/")
+                or "/.git/" in norm
+            ):
+                raise WorkspaceError(
+                    f"Unsafe patch target path rejected: {raw_candidate!r}",
+                    error_code="PATCH_APPLY_FAILED",
+                )
+            if norm not in touched_paths:
+                touched_paths.append(norm)
+
+        for raw_line in unified_diff.splitlines():
+            if raw_line.startswith("GIT binary patch") or "120000" in raw_line and raw_line.startswith(("new file mode ", "deleted file mode ", "old mode ", "new mode ")):
+                raise WorkspaceError(
+                    "Binary patches and symlink mode changes are not permitted.",
+                    error_code="PATCH_APPLY_FAILED",
+                )
+            if raw_line.startswith("diff --git "):
+                parts = raw_line.split()
+                if len(parts) >= 4:
+                    for tok in (parts[2], parts[3]):
+                        unq = _unquote(tok)
+                        clean = unq[2:] if unq.startswith(("a/", "b/")) else unq
+                        _check_candidate(clean)
+            elif raw_line.startswith(("--- ", "+++ ")):
+                raw_path = _unquote(raw_line[4:].split("\t", 1)[0].strip())
+                if raw_path == "/dev/null":
+                    continue
+                clean = raw_path[2:] if raw_path.startswith(("a/", "b/")) else raw_path
+                _check_candidate(clean)
+            elif raw_line.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
+                raw_path = _unquote(raw_line.split(" ", 2)[2].strip())
+                clean = raw_path[2:] if raw_path.startswith(("a/", "b/")) else raw_path
+                _check_candidate(clean)
+
+        if not touched_paths:
+            raise WorkspaceError(
+                "Candidate patch diff must contain at least one valid unified diff file header.",
+                error_code="PATCH_APPLY_FAILED",
+            )
+        return touched_paths
+
+    def apply_candidate_patch(
+        self,
+        *,
+        repo_dir: Path,
+        empty_hooks_dir: Path,
+        unified_diff: str,
+        patch_file_path: Path,
+    ) -> list[str]:
+        """Validate and apply an approved unified diff inside the disposable workspace."""
+        touched_paths = self.validate_unified_diff(unified_diff)
+        for rel in touched_paths:
+            target = repo_dir / rel
+            if target.is_symlink():
+                raise WorkspaceError(
+                    f"Patch target is a symlink, refusing to modify: {rel!r}",
+                    error_code="PATCH_APPLY_FAILED",
+                )
+
+        normalized_diff = unified_diff if unified_diff.endswith("\n") else f"{unified_diff}\n"
+        patch_file_path.write_text(normalized_diff, encoding="utf-8")
+        try:
+            self._run_git(
+                ["-C", str(repo_dir), "apply", "--check", str(patch_file_path)],
+                empty_hooks_dir=empty_hooks_dir,
+            )
+            self._run_git(
+                ["-C", str(repo_dir), "apply", str(patch_file_path)],
+                empty_hooks_dir=empty_hooks_dir,
+            )
+        except WorkspaceError as exc:
+            raise WorkspaceError(
+                f"Failed to apply candidate patch: {exc}",
+                error_code="PATCH_APPLY_FAILED",
+            ) from exc
+
+        self._reject_symlinks(repo_dir)
+        return touched_paths
 
     def cleanup_workspace(self, run_root: Path) -> None:
         """Safely delete the run workspace directory under base_workdir."""

@@ -38,6 +38,7 @@ export function JobStatusBadge({ status }: JobStatusBadgeProps) {
   return (
     <span
       className={`cs-badge cs-badge--${meta.tone}`}
+      data-testid="job-status-badge"
       aria-label={`Job execution status: ${meta.label.replace(/^Job:\s*/, '')}`}
     >
       <Icon

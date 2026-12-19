@@ -36,8 +36,22 @@ export const TERMINAL_JOB_STATUSES: ReadonlySet<JobStatus> = new Set<JobStatus>(
   'timed_out',
 ]);
 
+/**
+ * Job statuses that can have persisted execution results/logs submitted by the runner
+ * (matches `RESULT_SUBMISSION_JOB_STATUSES` in `codesentinel_contracts/enums.py`).
+ */
+export const RESULT_BEARING_JOB_STATUSES: ReadonlySet<JobStatus> = new Set<JobStatus>([
+  'completed',
+  'failed',
+  'timed_out',
+]);
+
 export function isTerminalJobStatus(status: JobStatus): boolean {
   return TERMINAL_JOB_STATUSES.has(status);
+}
+
+export function canHaveExecutionResults(status: JobStatus): boolean {
+  return RESULT_BEARING_JOB_STATUSES.has(status);
 }
 
 /**
@@ -61,7 +75,8 @@ export type FindingActionStatus = 'open' | 'accepted' | 'dismissed' | 'fixed';
 export interface TestCounts {
   passed: number;
   failed: number;
-  skipped: number;
+  skipped?: number;
+  error?: number;
   total: number;
 }
 
@@ -79,6 +94,7 @@ export interface RepositoryTarget {
 export interface VerificationFinding {
   id: string;
   ruleId?: string;
+  category?: string;
   severity: FindingSeverity;
   title: string;
   message: string;
