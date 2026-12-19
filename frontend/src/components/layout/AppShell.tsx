@@ -1,14 +1,22 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Activity,
+  CheckCircle2,
+  FlaskConical,
   FolderGit2,
   GitPullRequest,
   LayoutDashboard,
+  Loader2,
   Menu,
+  Monitor,
+  Moon,
   PlayCircle,
   Settings,
   ShieldAlert,
   ShieldCheck,
+  Sun,
+  User,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
@@ -17,6 +25,7 @@ import { fetchHealth } from '../../api/runs.ts';
 import { useOptionalDemo } from '../../demo/DemoContext.tsx';
 import type { ThemePreference } from '../../hooks/useTheme.ts';
 import type { AuthenticatedUserResponse } from '../../types/contracts.ts';
+import { useOptionalToast } from '../common/ToastProvider.tsx';
 import './AppShell.css';
 
 interface NavItem {
@@ -48,6 +57,16 @@ const NAV_ITEMS: NavItem[] = [
 const DRAWER_FOCUSABLE_SELECTOR =
   'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
+function renderThemeIcon(preference: ThemePreference) {
+  if (preference === 'light') {
+    return <Sun size={14} aria-hidden="true" />;
+  }
+  if (preference === 'dark') {
+    return <Moon size={14} aria-hidden="true" />;
+  }
+  return <Monitor size={14} aria-hidden="true" />;
+}
+
 export function AppShell({
   pageTitle = 'Dashboard',
   headerActions,
@@ -62,6 +81,7 @@ export function AppShell({
   const location = useLocation();
   const navigate = useNavigate();
   const demo = useOptionalDemo();
+  const toast = useOptionalToast();
 
   const mainRef = useRef<HTMLElement | null>(null);
   const sidebarRef = useRef<HTMLElement | null>(null);
@@ -69,35 +89,88 @@ export function AppShell({
   const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
   const restoreTriggerFocusRef = useRef(false);
   const wasMobileNavOpenRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const statusReqIdRef = useRef(0);
+  const prevApiHealthyRef = useRef<boolean | null>(null);
 
   const loadHeaderStatus = useCallback(async () => {
+    const reqId = ++statusReqIdRef.current;
+
     try {
       const health = await fetchHealth();
-      setApiHealthy(health?.status === 'ok' && health?.database === 'ok');
+      if (!isMountedRef.current || reqId !== statusReqIdRef.current) {
+        return;
+      }
+      const nextHealthy = health?.status === 'ok' && health?.database === 'ok';
+      const prevHealthy = prevApiHealthyRef.current;
+      prevApiHealthyRef.current = nextHealthy;
+      setApiHealthy(nextHealthy);
+
+      if (prevHealthy !== null && prevHealthy !== nextHealthy) {
+        if (nextHealthy) {
+          toast?.notify({
+            tone: 'success',
+            title: 'API reconnected',
+            message: 'Backend and database readiness checks are healthy again.',
+          });
+        } else {
+          toast?.notify({
+            tone: 'warning',
+            title: 'API offline',
+            message: 'Backend or database readiness check reported unavailable.',
+          });
+        }
+      }
     } catch {
+      if (!isMountedRef.current || reqId !== statusReqIdRef.current) {
+        return;
+      }
+      const prevHealthy = prevApiHealthyRef.current;
+      prevApiHealthyRef.current = false;
       setApiHealthy(false);
+
+      if (prevHealthy === true) {
+        toast?.notify({
+          tone: 'error',
+          title: 'API unreachable',
+          message: 'Lost connection to the backend health endpoint (/health).',
+        });
+      }
     }
 
     try {
       const providersStatus = await fetchAuthProviders();
+      if (!isMountedRef.current || reqId !== statusReqIdRef.current) {
+        return;
+      }
       if (providersStatus?.session_authenticated) {
         const profile = await fetchCurrentUser();
+        if (!isMountedRef.current || reqId !== statusReqIdRef.current) {
+          return;
+        }
         setCurrentUser(profile ?? null);
       } else {
         setCurrentUser(null);
       }
     } catch {
+      if (!isMountedRef.current || reqId !== statusReqIdRef.current) {
+        return;
+      }
       setCurrentUser(null);
     }
-  }, []);
+  }, [toast]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     void loadHeaderStatus();
     const handler = () => {
       void loadHeaderStatus();
     };
     window.addEventListener('codesentinel:auth-changed', handler);
-    return () => window.removeEventListener('codesentinel:auth-changed', handler);
+    return () => {
+      isMountedRef.current = false;
+      window.removeEventListener('codesentinel:auth-changed', handler);
+    };
   }, [loadHeaderStatus]);
 
   const closeMobileDrawer = useCallback((restoreFocus: boolean) => {
@@ -256,30 +329,45 @@ export function AppShell({
               <Menu size={18} aria-hidden="true" />
             </button>
             <h1 className="cs-page-title">{pageTitle}</h1>
-            {demo?.isDemoMode ? (
+            <div className="cs-header-statuses">
+              {demo?.isDemoMode ? (
+                <span
+                  className="badge badge-warning cs-demo-badge"
+                  role="status"
+                  title="Local sample workspace — no real mutations are sent"
+                >
+                  <FlaskConical size={12} aria-hidden="true" />
+                  <span>DEMO MODE — SAMPLE DATA</span>
+                </span>
+              ) : null}
               <span
-                className="badge badge-warning"
-                title="Local sample workspace — no real mutations are sent"
+                className={`badge ${
+                  apiHealthy === null
+                    ? 'badge-neutral'
+                    : apiHealthy
+                      ? 'badge-success'
+                      : 'badge-error'
+                }`}
+                role="status"
+                aria-live="polite"
+                title="Backend & PostgreSQL readiness (/health)"
               >
-                DEMO MODE — SAMPLE DATA
+                {apiHealthy === null ? (
+                  <Loader2 size={12} aria-hidden="true" className="cs-spinner" />
+                ) : apiHealthy ? (
+                  <CheckCircle2 size={12} aria-hidden="true" />
+                ) : (
+                  <WifiOff size={12} aria-hidden="true" />
+                )}
+                <span>
+                  {apiHealthy === null
+                    ? 'api: checking'
+                    : apiHealthy
+                      ? 'api: ready'
+                      : 'api: offline'}
+                </span>
               </span>
-            ) : null}
-            <span
-              className={`badge ${
-                apiHealthy === null
-                  ? 'badge-neutral'
-                  : apiHealthy
-                    ? 'badge-success'
-                    : 'badge-error'
-              }`}
-              title="Backend & PostgreSQL readiness (/health)"
-            >
-              {apiHealthy === null
-                ? 'api: checking'
-                : apiHealthy
-                  ? 'api: ready'
-                  : 'api: offline'}
-            </span>
+            </div>
           </div>
 
           <div className="cs-header-actions">
@@ -290,6 +378,10 @@ export function AppShell({
                 className="btn btn-sm"
                 onClick={() => {
                   demo.exitDemoMode();
+                  toast?.notify({
+                    tone: 'info',
+                    message: 'Exited Demo Mode — returned to sign-in.',
+                  });
                   navigate('/signin');
                 }}
               >
@@ -302,12 +394,15 @@ export function AppShell({
                 className="btn btn-sm"
                 onClick={onCycleTheme}
                 aria-label={`Theme: ${themePreference}`}
+                title={`Theme preference: ${themePreference} (resolved: ${resolvedTheme})`}
               >
-                Theme: {themePreference} ({resolvedTheme})
+                {renderThemeIcon(themePreference)}
+                <span>Theme: {themePreference} ({resolvedTheme})</span>
               </button>
             )}
             <NavLink to={currentUser ? '/settings' : '/signin'} className="btn btn-sm">
-              {currentUser ? currentUser.display_name : 'Account'}
+              <User size={14} aria-hidden="true" />
+              <span>{currentUser ? currentUser.display_name : 'Account'}</span>
             </NavLink>
           </div>
         </header>
@@ -319,7 +414,9 @@ export function AppShell({
           aria-label="Main content"
           className="cs-main-content"
         >
-          {children}
+          <div key={location.pathname} className="cs-route-view">
+            {children}
+          </div>
         </main>
       </div>
     </div>

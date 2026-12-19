@@ -1,12 +1,16 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App.tsx';
 
 const VALID_SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
 const RUN_ID = '550e8400-e29b-41d4-a716-446655440000';
 
 describe('NewRunPage (/run/new)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    window.sessionStorage.clear();
+  });
   it('validates repository URL and 40-char commit SHA before submitting', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
@@ -234,5 +238,94 @@ describe('NewRunPage (/run/new)', () => {
     });
     expect(screen.getByText(/Invalid SHA-1/)).toBeInTheDocument();
     expect(screen.getByText(/Request ID: req_12345/)).toBeInTheDocument();
+  });
+
+  it('renders 5-stage pipeline visualization and terminal preview in real mode', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/auth/providers')) {
+        return new Response(
+          JSON.stringify({
+            auth_required: false,
+            session_authenticated: true,
+            providers: { google: false, github: false },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ status: 'ok', database: 'ok' }), { status: 200 });
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/run/new']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Clone & repository preparation')).toBeInTheDocument();
+    expect(screen.getByText('Static analysis')).toBeInTheDocument();
+    expect(screen.getByText('Automated tests')).toBeInTheDocument();
+    expect(screen.getByText('Impact analysis')).toBeInTheDocument();
+    expect(screen.getByText('Patch proposals')).toBeInTheDocument();
+    const previewRegion = screen.getByRole('region', { name: 'Runner request preview' });
+    expect(previewRegion).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Repository URL/i), {
+      target: { value: 'https://user:supersecret@github.com/org/repo' },
+    });
+    expect(previewRegion).toHaveTextContent('[redacted-credentials]@github.com/org/repo');
+    expect(previewRegion).not.toHaveTextContent('supersecret');
+  });
+
+  it('runs Demo Mode sample pipeline locally, prevents duplicates, supports cancel, and shows summary only after finish', async () => {
+    window.sessionStorage.setItem('codesentinel.demo_mode', '1');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/health')) {
+        return new Response(JSON.stringify({ status: 'ok', database: 'ok' }), { status: 200 });
+      }
+      if (url.endsWith('/api/v1/auth/providers')) {
+        return new Response(
+          JSON.stringify({
+            auth_required: true,
+            session_authenticated: false,
+            providers: { google: false, github: false },
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected real API call in Demo Mode: ${url}`);
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/run/new']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    const simBtn = await screen.findByRole('button', { name: /Simulate Sample Pipeline/i });
+    const callsBeforeSim = fetchSpy.mock.calls.length;
+    vi.useFakeTimers();
+
+    fireEvent.click(simBtn);
+    expect(screen.getByRole('button', { name: /Simulating Sample Run/i })).toBeDisabled();
+    expect(screen.queryByText(/Sample Completion Summary/i)).not.toBeInTheDocument();
+
+    // Cancel mid-run prevents completion summary
+    fireEvent.click(screen.getByRole('button', { name: /Cancel Simulation/i }));
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(screen.queryByText(/Sample Completion Summary/i)).not.toBeInTheDocument();
+
+    // Re-run and complete full simulated sequence
+    fireEvent.click(screen.getByRole('button', { name: /Simulate Sample Pipeline/i }));
+    act(() => {
+      vi.advanceTimersByTime(1700);
+    });
+
+    expect(screen.getByText(/Sample Completion Summary/i)).toBeInTheDocument();
+    expect(screen.getByText(/Simulated Demo Preview — Not a Real Verification/i)).toBeInTheDocument();
+    expect(fetchSpy.mock.calls.length).toBe(callsBeforeSim);
   });
 });

@@ -1,8 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { HealthResponse, RunStatusResponse } from '../api/contracts.ts';
 import { formatApiErrorMessage, isApiError } from '../api/errors.ts';
 import { fetchHealth, getRunStatus, listRuns } from '../api/runs.ts';
+import {
+  Activity24hChart,
+  DashboardKpiGrid,
+  OutcomeDonutChart,
+} from '../components/dashboard/DashboardAnalytics.tsx';
 import { DisconnectedState } from '../components/states/DisconnectedState.tsx';
 import { EmptyState } from '../components/states/EmptyState.tsx';
 import { ErrorState } from '../components/states/ErrorState.tsx';
@@ -10,10 +16,12 @@ import { LoadingState } from '../components/states/LoadingState.tsx';
 import { JobStatusBadge } from '../components/status/JobStatusBadge.tsx';
 import { TestOutcomeBadge } from '../components/status/TestOutcomeBadge.tsx';
 import '../components/ui.css';
+import { DEMO_RESULTS_MAP } from '../demo/demoData.ts';
 import type { JobStatus, TestOutcome } from '../domain/verification.ts';
 import { useRecentRuns } from '../hooks/useRecentRuns.ts';
 import { useOptionalDemo } from '../demo/DemoContext.tsx';
-import { formatRunTimestamp, shortCommitSha } from '../utils/formatters.ts';
+import { formatDurationMs, formatRunTimestamp, shortCommitSha } from '../utils/formatters.ts';
+import './DashboardPage.css';
 
 const UUID_RE =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
@@ -103,6 +111,11 @@ export function DashboardPage() {
   const [jobStatusFilter, setJobStatusFilter] = useState<'all' | JobStatus>('all');
   const [testOutcomeFilter, setTestOutcomeFilter] = useState<'all' | TestOutcome>('all');
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [expandedRunIds, setExpandedRunIds] = useState<Record<string, boolean>>({});
+
+  const toggleRunExpanded = useCallback((runId: string) => {
+    setExpandedRunIds((prev) => ({ ...prev, [runId]: !prev[runId] }));
+  }, []);
 
   const loadAbortRef = useRef<AbortController | null>(null);
   const requestSeqRef = useRef(0);
@@ -415,14 +428,25 @@ export function DashboardPage() {
     apiErr?.statusCode === 503 ||
     (health !== null && (health.status !== 'ok' || health.database !== 'ok'));
 
-  const completedCount = runs.filter((r) => r.job_status === 'completed').length;
-  const passedCount = runs.filter((r) => r.test_outcome === 'passed').length;
-  const activeCount = runs.filter(
-    (r) =>
-      r.job_status === 'queued' ||
-      r.job_status === 'claimed' ||
-      r.job_status === 'running',
-  ).length;
+  const computeRunDuration = (run: RunStatusResponse): string => {
+    if (!run.started_at || !run.completed_at) {
+      return '—';
+    }
+    const startMs = Date.parse(run.started_at);
+    const endMs = Date.parse(run.completed_at);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
+      return '—';
+    }
+    return formatDurationMs(endMs - startMs);
+  };
+
+  const hasExpandableSummary = (run: RunStatusResponse, demoSummary?: string | null): boolean =>
+    Boolean(
+      demoSummary ||
+      run.error_message ||
+      run.runner_id ||
+      (run.started_at && run.completed_at),
+    );
 
   const allFailuresDisconnected =
     hydrationFailures.length > 0 &&
@@ -465,11 +489,18 @@ export function DashboardPage() {
             </p>
           </div>
           <div className="cs-row">
-            <span className="badge badge-warning">DEMO MODE — SAMPLE DATA</span>
+            <span className="badge badge-warning cs-demo-badge">DEMO MODE — SAMPLE DATA</span>
             <Link to="/repositories" className="cs-button cs-button--primary">
               Browse Sample Repositories
             </Link>
           </div>
+        </div>
+
+        <DashboardKpiGrid isDemoMode runs={demo.demoRuns} totalRuns={demo.demoRuns.length} />
+
+        <div className="cs-charts-grid">
+          <OutcomeDonutChart runs={demo.demoRuns} isDemoMode />
+          <Activity24hChart runs={demo.demoRuns} isDemoMode />
         </div>
 
         <div className="cs-card cs-stack">
@@ -514,46 +545,121 @@ export function DashboardPage() {
               description="Clear or adjust the status/search filters to view the deterministic sample runs."
             />
           ) : (
-            <table className="cs-table">
-              <thead>
-                <tr>
-                  <th>Repository &amp; Commit</th>
-                  <th>Job Status</th>
-                  <th>Test Outcome</th>
-                  <th>Created (UTC)</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredDemoRuns.map((run) => (
-                  <tr key={run.run_id}>
-                    <td>
-                      <div style={{ fontWeight: 600 }}>{run.repo_url}</div>
-                      <div className="cs-mono cs-help">
-                        {shortCommitSha(run.commit_sha)} · {run.branch ?? 'main'}
-                      </div>
-                    </td>
-                    <td>
-                      <JobStatusBadge status={run.job_status} />
-                    </td>
-                    <td>
-                      <TestOutcomeBadge outcome={run.test_outcome} />
-                    </td>
-                    <td className="cs-mono cs-help">{formatRunTimestamp(run.created_at)}</td>
-                    <td>
-                      <div className="cs-row">
-                        <Link to={`/run/${run.run_id}`} className="cs-button cs-button--primary">
-                          Inspect Run
-                        </Link>
-                        <Link to={`/patch-review/${run.run_id}`} className="cs-button">
-                          Patch Review
-                        </Link>
-                      </div>
-                    </td>
+            <div className="cs-table-wrap">
+              <table className="cs-table">
+                <thead>
+                  <tr>
+                    <th>Repository &amp; Commit</th>
+                    <th>Job Status</th>
+                    <th>Test Outcome</th>
+                    <th>Created (UTC)</th>
+                    <th>Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {filteredDemoRuns.map((run) => {
+                    const demoResult = DEMO_RESULTS_MAP[run.run_id];
+                    const demoSummary = demoResult?.summary ?? null;
+                    const canExpand = hasExpandableSummary(run, demoSummary);
+                    const isExpanded = Boolean(expandedRunIds[run.run_id]);
+                    const isRunning =
+                      run.job_status === 'running' ||
+                      run.job_status === 'claimed' ||
+                      run.job_status === 'queued';
+                    const isFailedOutcome =
+                      run.test_outcome === 'failed' || run.test_outcome === 'error';
+                    const summaryId = `demo-run-summary-${run.run_id}`;
+
+                    return (
+                      <FragmentRow
+                        key={run.run_id}
+                        rowClassName={`cs-runs-row${isRunning ? ' cs-runs-row--active' : ''}${
+                          isFailedOutcome ? ' cs-runs-row--failed-tests' : ''
+                        }`}
+                        summaryId={summaryId}
+                        canExpand={canExpand}
+                        isExpanded={isExpanded}
+                        colSpan={5}
+                        mainCells={
+                          <>
+                            <td>
+                              <div style={{ fontWeight: 600 }}>{run.repo_url}</div>
+                              <div className="cs-mono cs-help">
+                                {shortCommitSha(run.commit_sha)} · {run.branch ?? 'main'}
+                              </div>
+                              {isRunning && (
+                                <div className="cs-running-hint">
+                                  <Loader2 size={12} aria-hidden="true" className="cs-spinner" />
+                                  <span>Execution in progress (sample state)</span>
+                                </div>
+                              )}
+                            </td>
+                            <td>
+                              <JobStatusBadge status={run.job_status} />
+                            </td>
+                            <td>
+                              <TestOutcomeBadge outcome={run.test_outcome} />
+                            </td>
+                            <td className="cs-mono cs-help">{formatRunTimestamp(run.created_at)}</td>
+                            <td>
+                              <div className="cs-row">
+                                <Link to={`/run/${run.run_id}`} className="cs-button cs-button--primary">
+                                  Inspect Run
+                                </Link>
+                                <Link to={`/patch-review/${run.run_id}`} className="cs-button">
+                                  Patch Review
+                                </Link>
+                                {canExpand && (
+                                  <button
+                                    type="button"
+                                    className="cs-button"
+                                    aria-expanded={isExpanded}
+                                    aria-controls={summaryId}
+                                    onClick={() => toggleRunExpanded(run.run_id)}
+                                  >
+                                    {isExpanded ? (
+                                      <ChevronDown size={14} aria-hidden="true" />
+                                    ) : (
+                                      <ChevronRight size={14} aria-hidden="true" />
+                                    )}
+                                    <span>Summary</span>
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </>
+                        }
+                        summaryContent={
+                          <div className="cs-run-summary-box">
+                            <div className="cs-run-summary-grid">
+                              <div>
+                                <div className="cs-meta-label">Duration</div>
+                                <div className="cs-meta-value cs-mono">{computeRunDuration(run)}</div>
+                              </div>
+                              <div>
+                                <div className="cs-meta-label">Runner</div>
+                                <div className="cs-meta-value cs-mono">{run.runner_id ?? '—'}</div>
+                              </div>
+                              <div>
+                                <div className="cs-meta-label">Branch</div>
+                                <div className="cs-meta-value cs-mono">{run.branch ?? 'main'}</div>
+                              </div>
+                            </div>
+                            {demoSummary && <p className="cs-help" style={{ margin: 0 }}>{demoSummary}</p>}
+                            {run.error_message && (
+                              <p className="cs-field-error" style={{ margin: 0 }}>
+                                {run.error_code ? `${run.error_code}: ` : ''}
+                                {run.error_message}
+                              </p>
+                            )}
+                          </div>
+                        }
+                      />
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
       </section>
@@ -601,24 +707,16 @@ export function DashboardPage() {
         </div>
       </div>
 
-      <div className="cs-counts">
-        <div className="cs-count-item">
-          <div className="cs-count-label">Matching Runs</div>
-          <div className="cs-count-value">{total}</div>
+      {!loading && !loadError && (
+        <DashboardKpiGrid isDemoMode={false} runs={runs} totalRuns={total} />
+      )}
+
+      {!loading && !loadError && runs.length > 0 && (
+        <div className="cs-charts-grid">
+          <OutcomeDonutChart runs={runs} isDemoMode={false} />
+          <Activity24hChart runs={runs} isDemoMode={false} />
         </div>
-        <div className="cs-count-item">
-          <div className="cs-count-label">Active / Queued (Page)</div>
-          <div className="cs-count-value">{activeCount}</div>
-        </div>
-        <div className="cs-count-item">
-          <div className="cs-count-label">Completed Jobs (Page)</div>
-          <div className="cs-count-value">{completedCount}</div>
-        </div>
-        <div className="cs-count-item">
-          <div className="cs-count-label">Passed Suites (Page)</div>
-          <div className="cs-count-value cs-count-value--passed">{passedCount}</div>
-        </div>
-      </div>
+      )}
 
       <form className="cs-card cs-row-between" onSubmit={handleLookupSubmit} noValidate>
         <div className="cs-field" style={{ flex: 1, minWidth: '240px' }}>
@@ -942,43 +1040,119 @@ export function DashboardPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredRuns.map((run) => (
-                    <tr key={run.run_id}>
-                      <td>
-                        <div className="cs-mono">
-                          <Link to={`/run/${run.run_id}`}>
-                            {run.run_id.slice(0, 8)}...
-                          </Link>
-                        </div>
-                        <div className="cs-help">{run.repo_url}</div>
-                      </td>
-                      <td className="cs-mono">{shortCommitSha(run.commit_sha, 8)}</td>
-                      <td>
-                        <JobStatusBadge status={run.job_status} />
-                      </td>
-                      <td>
-                        <TestOutcomeBadge outcome={run.test_outcome} />
-                      </td>
-                      <td className="cs-help">{formatRunTimestamp(run.created_at)}</td>
-                      <td>
-                        <div className="cs-row">
-                          <Link to={`/run/${run.run_id}`} className="cs-button">
-                            View
-                          </Link>
-                          {!listSupported && (
-                            <button
-                              type="button"
-                              className="cs-button"
-                              onClick={() => removeRunId(run.run_id)}
-                              aria-label={`Remove ${run.run_id} from dashboard`}
-                            >
-                              Hide
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredRuns.map((run) => {
+                    const canExpand = hasExpandableSummary(run);
+                    const isExpanded = Boolean(expandedRunIds[run.run_id]);
+                    const isRunning =
+                      run.job_status === 'running' ||
+                      run.job_status === 'claimed' ||
+                      run.job_status === 'queued';
+                    const isFailedOutcome =
+                      run.test_outcome === 'failed' || run.test_outcome === 'error';
+                    const summaryId = `run-summary-${run.run_id}`;
+
+                    return (
+                      <FragmentRow
+                        key={run.run_id}
+                        rowClassName={`cs-runs-row${isRunning ? ' cs-runs-row--active' : ''}${
+                          isFailedOutcome ? ' cs-runs-row--failed-tests' : ''
+                        }`}
+                        summaryId={summaryId}
+                        canExpand={canExpand}
+                        isExpanded={isExpanded}
+                        colSpan={6}
+                        mainCells={
+                          <>
+                            <td>
+                              <div className="cs-mono">
+                                <Link to={`/run/${run.run_id}`}>
+                                  {run.run_id.slice(0, 8)}...
+                                </Link>
+                              </div>
+                              <div className="cs-help">{run.repo_url}</div>
+                              {isRunning && (
+                                <div className="cs-running-hint">
+                                  <Loader2 size={12} aria-hidden="true" className="cs-spinner" />
+                                  <span>Job active</span>
+                                </div>
+                              )}
+                            </td>
+                            <td className="cs-mono">{shortCommitSha(run.commit_sha, 8)}</td>
+                            <td>
+                              <JobStatusBadge status={run.job_status} />
+                            </td>
+                            <td>
+                              <TestOutcomeBadge outcome={run.test_outcome} />
+                            </td>
+                            <td className="cs-help">{formatRunTimestamp(run.created_at)}</td>
+                            <td>
+                              <div className="cs-row">
+                                <Link to={`/run/${run.run_id}`} className="cs-button">
+                                  View
+                                </Link>
+                                {canExpand && (
+                                  <button
+                                    type="button"
+                                    className="cs-button"
+                                    aria-expanded={isExpanded}
+                                    aria-controls={summaryId}
+                                    onClick={() => toggleRunExpanded(run.run_id)}
+                                  >
+                                    {isExpanded ? (
+                                      <ChevronDown size={14} aria-hidden="true" />
+                                    ) : (
+                                      <ChevronRight size={14} aria-hidden="true" />
+                                    )}
+                                    <span>Summary</span>
+                                  </button>
+                                )}
+                                {!listSupported && (
+                                  <button
+                                    type="button"
+                                    className="cs-button"
+                                    onClick={() => removeRunId(run.run_id)}
+                                    aria-label={`Remove ${run.run_id} from dashboard`}
+                                  >
+                                    Hide
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </>
+                        }
+                        summaryContent={
+                          <div className="cs-run-summary-box">
+                            <div className="cs-run-summary-grid">
+                              <div>
+                                <div className="cs-meta-label">Duration</div>
+                                <div className="cs-meta-value cs-mono">{computeRunDuration(run)}</div>
+                              </div>
+                              <div>
+                                <div className="cs-meta-label">Runner</div>
+                                <div className="cs-meta-value cs-mono">{run.runner_id ?? '—'}</div>
+                              </div>
+                              <div>
+                                <div className="cs-meta-label">Branch</div>
+                                <div className="cs-meta-value cs-mono">{run.branch ?? '—'}</div>
+                              </div>
+                              <div>
+                                <div className="cs-meta-label">Completed (UTC)</div>
+                                <div className="cs-meta-value cs-mono">
+                                  {formatRunTimestamp(run.completed_at)}
+                                </div>
+                              </div>
+                            </div>
+                            {run.error_message && (
+                              <p className="cs-field-error" style={{ margin: 0 }}>
+                                {run.error_code ? `${run.error_code}: ` : ''}
+                                {run.error_message}
+                              </p>
+                            )}
+                          </div>
+                        }
+                      />
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1012,5 +1186,36 @@ export function DashboardPage() {
         </section>
       ) : null}
     </section>
+  );
+}
+
+interface FragmentRowProps {
+  rowClassName: string;
+  summaryId: string;
+  canExpand: boolean;
+  isExpanded: boolean;
+  colSpan: number;
+  mainCells: ReactNode;
+  summaryContent: ReactNode;
+}
+
+function FragmentRow({
+  rowClassName,
+  summaryId,
+  canExpand,
+  isExpanded,
+  colSpan,
+  mainCells,
+  summaryContent,
+}: FragmentRowProps) {
+  return (
+    <Fragment>
+      <tr className={rowClassName}>{mainCells}</tr>
+      {canExpand && isExpanded && (
+        <tr id={summaryId} className="cs-runs-summary-row">
+          <td colSpan={colSpan}>{summaryContent}</td>
+        </tr>
+      )}
+    </Fragment>
   );
 }

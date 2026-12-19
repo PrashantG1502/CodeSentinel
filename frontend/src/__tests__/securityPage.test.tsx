@@ -286,7 +286,7 @@ describe("Repository Security Page (/security)", () => {
       </MemoryRouter>
     );
 
-    await user.click(await screen.findByRole("button", { name: "Explore Demo Workspace" }));
+    await user.click(await screen.findByRole("button", { name: "Open demo workspace" }));
     const callsBeforeSecurity = fetchSpy.mock.calls.length;
 
     await user.click(await screen.findByRole("link", { name: "Security" }));
@@ -295,5 +295,47 @@ describe("Repository Security Page (/security)", () => {
 
     await user.click(screen.getAllByRole("button", { name: "Accept" })[0]);
     expect(fetchSpy.mock.calls.length).toBe(callsBeforeSecurity);
+  });
+
+  it("renders security posture gauge and 3-scanner coverage matrix in Demo Mode without backend calls", async () => {
+    window.sessionStorage.setItem("codesentinel.demo_mode", "1");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/health")) {
+        return new Response(JSON.stringify({ status: "ok", database: "ok" }), { status: 200 });
+      }
+      if (url.endsWith("/api/v1/auth/providers")) {
+        return new Response(
+          JSON.stringify({
+            auth_required: true,
+            session_authenticated: false,
+            providers: { google: false, github: false },
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected real API call in Demo Mode: ${url}`);
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/security"]}>
+        <Routes>
+          <Route path="*" element={<AppRoutes />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole("progressbar", { name: "Security posture score" })).toHaveAttribute(
+      "aria-valuenow",
+      "85",
+    );
+    expect(screen.getByText("ruff_security")).toBeInTheDocument();
+    expect(screen.getByText("secret_scan")).toBeInTheDocument();
+    expect(screen.getByText("npm_audit")).toBeInTheDocument();
+    expect(screen.getByText("Not requested in this scan")).toBeInTheDocument();
+    expect(
+      fetchSpy.mock.calls.some(([u]) => String(u).includes("/api/v1/security")),
+    ).toBe(false);
+    window.sessionStorage.clear();
   });
 });

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Github, ShieldCheck } from "lucide-react";
+import { Github, Monitor, Moon, ShieldCheck, Sun } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   fetchAuthProviders,
@@ -8,6 +8,7 @@ import {
 import { getStoredAccessToken, setStoredAccessToken } from "../api/client";
 import { ErrorBanner } from "../components/common/ErrorBanner";
 import { LoadingSkeleton } from "../components/common/LoadingSkeleton";
+import { useOptionalToast } from "../components/common/ToastProvider";
 import { useOptionalDemo } from "../demo/DemoContext";
 import type { ThemePreference } from "../hooks/useTheme";
 import type { AuthProvidersStatusResponse } from "../types/contracts";
@@ -35,6 +36,7 @@ export function SignInNoticePage({
   const [error, setError] = useState<unknown>(null);
   const [bearerInput, setBearerInput] = useState(() => getStoredAccessToken() ?? "");
   const demo = useOptionalDemo();
+  const toast = useOptionalToast();
   const navigate = useNavigate();
   const location = useLocation();
   const requestedFrom = (location.state as { from?: unknown } | null)?.from;
@@ -48,6 +50,11 @@ export function SignInNoticePage({
 
   const handleEnterDemo = () => {
     demo?.enterDemoMode();
+    toast?.notify({
+      tone: "warning",
+      title: "Demo Mode enabled",
+      message: "Viewing local sample data. No real backend mutations will be sent.",
+    });
     navigate(demoTarget, { replace: true });
   };
 
@@ -116,7 +123,14 @@ export function SignInNoticePage({
             onClick={onCycleTheme}
             aria-label={`Theme: ${themePreference}`}
           >
-            {themePreference === "system" ? "System" : themePreference} ({resolvedTheme})
+            {themePreference === "light" ? (
+              <Sun size={14} aria-hidden="true" />
+            ) : themePreference === "dark" ? (
+              <Moon size={14} aria-hidden="true" />
+            ) : (
+              <Monitor size={14} aria-hidden="true" />
+            )}
+            <span>{themePreference === "system" ? "System" : themePreference} ({resolvedTheme})</span>
           </button>
         </div>
       </header>

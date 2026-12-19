@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
+import { DemoProvider } from '../demo/DemoContext.tsx';
 import { DashboardPage } from './DashboardPage.tsx';
 import { recordRecentRunId } from '../hooks/useRecentRuns.ts';
 
@@ -642,5 +643,74 @@ describe('DashboardPage (/)', () => {
     expect(await screen.findByText('https://github.com/org/filtered-both')).toBeInTheDocument();
     expect(requestedUrls[requestedUrls.length - 1]).toContain('job_status=failed');
     expect(requestedUrls[requestedUrls.length - 1]).toContain('test_outcome=error');
+  });
+
+  it('shows Demo Mode sample KPIs, outcome donut, 24h chart, and expandable run summary without real API calls', async () => {
+    window.sessionStorage.setItem('codesentinel.demo_mode', '1');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <DemoProvider>
+          <DashboardPage />
+        </DemoProvider>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText('128')).toBeInTheDocument();
+    expect(screen.getByText('87%')).toBeInTheDocument();
+    expect(screen.getByText('6')).toBeInTheDocument();
+    expect(screen.getByText('1m 42s')).toBeInTheDocument();
+
+    expect(
+      screen.getByRole('img', { name: /Verification outcomes: 1 Passed, 1 Failed, 2 Unverified/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '24-hour verification activity' })).toBeInTheDocument();
+
+    const summaryButtons = screen.getAllByRole('button', { name: /Summary/i });
+    expect(summaryButtons.length).toBeGreaterThan(0);
+    fireEvent.click(summaryButtons[0]);
+    expect(
+      screen.getByText(/Sample Demo Run: 2 of 3 checks passed, 1 failed/i),
+    ).toBeInTheDocument();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    window.sessionStorage.clear();
+  });
+
+  it('displays Unavailable for missing backend KPIs and expands real run summary metadata', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/health')) {
+        return new Response(JSON.stringify({ status: 'ok', database: 'ok' }), { status: 200 });
+      }
+      if (url.includes('/api/v1/runs')) {
+        return new Response(
+          JSON.stringify({
+            items: [makeRunStatus(RUN_1, { job_status: 'completed', test_outcome: 'failed' })],
+            total: 1,
+            limit: 10,
+            offset: 0,
+            has_more: false,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <DashboardPage />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Unavailable')).toBeInTheDocument();
+    expect(screen.getByText('Job: Completed')).toBeInTheDocument();
+    expect(screen.getByText('Tests: Failed')).toBeInTheDocument();
+
+    const summaryBtn = screen.getByRole('button', { name: /Summary/i });
+    fireEvent.click(summaryBtn);
+    expect(screen.getByText('local-runner-01')).toBeInTheDocument();
   });
 });

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { FileText, Folder, FolderGit2, GitBranch } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { fetchAuthProviders } from "../api/auth";
 import { formatApiErrorMessage, isApiError } from "../api/errors";
@@ -11,6 +12,8 @@ import {
   listGitHubRepositories,
   startGitHubAuthorize,
 } from "../api/github";
+import { useOptionalToast } from "../components/common/ToastProvider";
+import { CodePreviewPanel } from "../components/repositories/CodePreviewPanel";
 import { DisconnectedState } from "../components/states/DisconnectedState";
 import { EmptyState } from "../components/states/EmptyState";
 import { ErrorState } from "../components/states/ErrorState";
@@ -31,6 +34,7 @@ import type {
   GitHubSourceRetrievalResponse,
 } from "../types/contracts";
 import { formatRunTimestamp, shortCommitSha } from "../utils/formatters";
+import "./RepositoriesPage.css";
 
 const PAGE_SIZE = 10;
 
@@ -46,6 +50,7 @@ function isSafeHttpUrl(rawUrl: string): boolean {
 export function RepositoriesPage() {
   const navigate = useNavigate();
   const demo = useOptionalDemo();
+  const toast = useOptionalToast();
   const { addRunId } = useRecentRuns();
 
   const [loadingStatus, setLoadingStatus] = useState(true);
@@ -70,6 +75,7 @@ export function RepositoriesPage() {
   const [branchError, setBranchError] = useState<unknown>(null);
 
   const [sourceData, setSourceData] = useState<GitHubSourceRetrievalResponse | null>(null);
+  const [treeSnapshot, setTreeSnapshot] = useState<GitHubSourceRetrievalResponse | null>(null);
   const [loadingSource, setLoadingSource] = useState(false);
   const [sourceError, setSourceError] = useState<unknown>(null);
 
@@ -163,11 +169,6 @@ export function RepositoriesPage() {
         setRepos([]);
         setSelectedRepo(null);
         setSourceData(null);
-      } else {
-        void loadGitHubRepositoriesPage(
-          { q: activeQuery, visibility, page },
-          controller.signal
-        );
       }
     } catch (err) {
       if (
@@ -183,7 +184,7 @@ export function RepositoriesPage() {
         setLoadingStatus(false);
       }
     }
-  }, [activeQuery, loadGitHubRepositoriesPage, page, visibility]);
+  }, [demo?.isDemoMode]);
 
   useEffect(() => {
     void loadWorkspace();
@@ -211,7 +212,7 @@ export function RepositoriesPage() {
     return () => controller.abort();
   }, [
     sessionAuthenticated,
-    githubStatus?.connected,
+    githubStatus,
     activeQuery,
     visibility,
     page,
@@ -247,9 +248,20 @@ export function RepositoriesPage() {
       setSelectedRepo(null);
       setBranches([]);
       setSourceData(null);
+      setTreeSnapshot(null);
+      toast?.notify({
+        tone: "info",
+        title: "GitHub disconnected",
+        message: "GitHub repository access has been revoked for this session.",
+      });
       await loadWorkspace();
     } catch (err) {
       setActionError(err);
+      toast?.notify({
+        tone: "error",
+        title: "Disconnect failed",
+        message: formatApiErrorMessage(err),
+      });
     } finally {
       setDisconnecting(false);
     }
@@ -275,6 +287,9 @@ export function RepositoriesPage() {
           return;
         }
         setSourceData(res);
+        if (res.kind === "tree") {
+          setTreeSnapshot(res);
+        }
       } catch (err) {
         if (
           controller.signal.aborted ||
@@ -318,6 +333,7 @@ export function RepositoriesPage() {
     setSelectedBranch(repo.default_branch);
     setBranchError(null);
     setSourceData(null);
+    setTreeSnapshot(null);
     setSourceError(null);
     setLoadingBranches(true);
     try {
@@ -372,9 +388,19 @@ export function RepositoriesPage() {
         commit_sha: commitSha ?? undefined,
       });
       addRunId(created.run_id);
+      toast?.notify({
+        tone: "info",
+        title: "Verification run queued",
+        message: `Started verification for ${repo.full_name} (${branchName ?? repo.default_branch}).`,
+      });
       navigate(`/run/${created.run_id}`);
     } catch (err) {
       setActionError(err);
+      toast?.notify({
+        tone: "error",
+        title: "Verification launch failed",
+        message: formatApiErrorMessage(err),
+      });
     } finally {
       setSubmittingRepoId(null);
     }
@@ -391,21 +417,26 @@ export function RepositoriesPage() {
   if (demo?.isDemoMode) {
     const activeRepo = selectedRepo ?? DEMO_REPOSITORIES[0];
     const activeBranches = DEMO_BRANCHES_BY_REPO[activeRepo.full_name] ?? [];
-    const activeTree = sourceData ?? DEMO_TREE_BY_REPO[activeRepo.full_name] ?? null;
+    const activeTree = DEMO_TREE_BY_REPO[activeRepo.full_name] ?? null;
+    const selectedFile =
+      sourceData?.kind === "file" && sourceData.repository === activeRepo.full_name
+        ? sourceData
+        : null;
 
     return (
       <section aria-labelledby="repositories-section-heading" className="cs-stack">
         <div className="cs-card cs-row-between">
           <div>
             <h2 id="repositories-section-heading" className="cs-card-title">
-              Repositories Workspace
+              <FolderGit2 size={18} aria-hidden="true" />
+              <span>Repositories Workspace</span>
             </h2>
             <p className="cs-help" style={{ margin: "4px 0 0" }}>
               Sample repository browser (Demo Mode) — inspect branches and source files without connecting GitHub OAuth.
             </p>
           </div>
           <div className="cs-row">
-            <span className="badge badge-warning">DEMO MODE — SAMPLE DATA</span>
+            <span className="badge badge-warning cs-demo-badge">DEMO MODE — SAMPLE DATA</span>
             <Link to="/run/demo-run-001" className="cs-button cs-button--primary">
               Inspect Sample Run
             </Link>
@@ -413,35 +444,40 @@ export function RepositoriesPage() {
         </div>
 
         <div className="cs-card cs-stack">
-          {DEMO_REPOSITORIES.map((repo) => (
-            <div
-              key={repo.id}
-              className="cs-card cs-row-between"
-              style={{ backgroundColor: "var(--bg-subtle)" }}
-            >
-              <div>
-                <div style={{ fontWeight: 600 }}>{repo.full_name}</div>
-                <div className="cs-help">{repo.description}</div>
-              </div>
-              <button
-                type="button"
-                className="cs-button"
-                onClick={() => void handleInspectBranches(repo)}
+          {DEMO_REPOSITORIES.map((repo) => {
+            const isSelectedRepo = activeRepo.id === repo.id;
+            return (
+              <div
+                key={repo.id}
+                className={`cs-card cs-row-between${isSelectedRepo ? " cs-repo-card-selected" : ""}`}
+                style={isSelectedRepo ? undefined : { backgroundColor: "var(--bg-subtle)" }}
               >
-                Inspect Sample Repo
-              </button>
-            </div>
-          ))}
+                <div>
+                  <div className="cs-mono" style={{ fontWeight: 600 }}>{repo.full_name}</div>
+                  <div className="cs-help">{repo.description}</div>
+                </div>
+                <button
+                  type="button"
+                  className={`cs-button${isSelectedRepo ? " cs-button--primary" : ""}`}
+                  aria-pressed={isSelectedRepo}
+                  onClick={() => void handleInspectBranches(repo)}
+                >
+                  Inspect Sample Repo
+                </button>
+              </div>
+            );
+          })}
         </div>
 
         <div className="cs-card cs-stack">
           <div className="cs-row-between">
             <h3 className="cs-card-title" style={{ fontSize: "1rem" }}>
-              {activeRepo.full_name} — Source &amp; Branches (Sample data)
+              <GitBranch size={15} aria-hidden="true" />
+              <span>{activeRepo.full_name} — Source &amp; Branches (Sample data)</span>
             </h3>
             <select
               aria-label="Sample branch"
-              className="input"
+              className="cs-select cs-mono"
               value={selectedBranch || activeBranches[0]?.name || "main"}
               onChange={(e) => setSelectedBranch(e.target.value)}
             >
@@ -453,44 +489,100 @@ export function RepositoriesPage() {
             </select>
           </div>
 
-          {activeTree?.kind === "tree" ? (
-            <div className="cs-stack" style={{ gap: "6px" }}>
-              {activeTree.entries.map((entry) => (
-                <button
-                  key={entry.path}
-                  type="button"
-                  className="cs-button"
-                  style={{ justifyContent: "space-between", display: "flex" }}
-                  onClick={() =>
-                    setSourceData(DEMO_FILES_BY_PATH[entry.path] ?? activeTree)
-                  }
-                >
-                  <span className="cs-mono">{entry.path}</span>
-                  <span className="cs-help">{entry.size ?? 0} B</span>
-                </button>
-              ))}
+          <div className="cs-repo-workspace-grid">
+            <div className="cs-stack" style={{ gap: "var(--space-2)" }}>
+              <div className="cs-meta-label">Sample Files</div>
+              {activeTree?.kind === "tree" && activeTree.entries.length > 0 ? (
+                <ul className="cs-file-tree-list">
+                  {activeTree.entries.map((entry) => {
+                    const isFileSelected = selectedFile?.path === entry.path;
+                    const fileFindings = demo.demoFindings.filter(
+                      (f) => f.file_path === entry.path,
+                    );
+                    return (
+                      <li key={entry.path}>
+                        <button
+                          type="button"
+                          className={`cs-file-entry${isFileSelected ? " cs-file-entry--active" : ""}`}
+                          aria-pressed={isFileSelected}
+                          onClick={() =>
+                            setSourceData(DEMO_FILES_BY_PATH[entry.path] ?? activeTree)
+                          }
+                        >
+                          <span className="cs-mono" style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                            <FileText size={13} aria-hidden="true" />
+                            <span>{entry.path}</span>
+                          </span>
+                          <span className="cs-row" style={{ gap: "6px" }}>
+                            {fileFindings.length > 0 && (
+                              <span
+                                className={`badge ${
+                                  fileFindings.some((f) => f.severity === "high" || f.severity === "critical")
+                                    ? "badge-error"
+                                    : "badge-warning"
+                                }`}
+                              >
+                                {fileFindings[0].severity}
+                              </span>
+                            )}
+                            <span className="cs-help cs-mono">{entry.size ?? 0} B</span>
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p className="cs-help" style={{ margin: 0 }}>
+                  No sample files available for this repository.
+                </p>
+              )}
             </div>
-          ) : null}
 
-          {activeTree?.kind === "file" ? (
             <div className="cs-stack">
-              <div className="cs-row-between">
-                <span className="cs-mono">{activeTree.path}</span>
-                <button
-                  type="button"
-                  className="cs-button"
-                  onClick={() =>
-                    setSourceData(DEMO_TREE_BY_REPO[activeRepo.full_name] ?? null)
-                  }
-                >
-                  Back to Tree
-                </button>
-              </div>
-              <pre className="cs-log-pre">
-                <code>{activeTree.content ?? ""}</code>
-              </pre>
+              {selectedFile ? (
+                <>
+                  <CodePreviewPanel
+                    filePath={selectedFile.path}
+                    content={selectedFile.content ?? ""}
+                    sizeBytes={selectedFile.size}
+                    truncated={selectedFile.truncated}
+                  />
+                  {(() => {
+                    const matching = demo.demoFindings.filter(
+                      (f) => f.file_path === selectedFile.path,
+                    );
+                    if (matching.length === 0) return null;
+                    return (
+                      <div className="cs-stack" style={{ gap: "6px" }}>
+                        <div className="cs-meta-label">Sample Findings in {selectedFile.path}</div>
+                        {matching.map((f) => (
+                          <div
+                            key={f.finding_id}
+                            className="cs-card"
+                            style={{ padding: "8px 12px", backgroundColor: "var(--bg-subtle)" }}
+                          >
+                            <div className="cs-row-between">
+                              <span className="cs-mono" style={{ fontWeight: 600, fontSize: "0.75rem" }}>
+                                {f.rule_id} · {f.severity} · {f.status}
+                              </span>
+                              {f.line ? <span className="cs-mono cs-help">line {f.line}</span> : null}
+                            </div>
+                            <div className="cs-help">{f.title}</div>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
+                </>
+              ) : (
+                <EmptyState
+                  title="Select a sample file to preview"
+                  description="Choose a file from the sample tree on the left to inspect its formatted source and sample findings."
+                />
+              )}
             </div>
-          ) : null}
+          </div>
         </div>
       </section>
     );
@@ -914,37 +1006,70 @@ export function RepositoriesPage() {
                     ) : null}
                   </div>
                   {sourceData.kind === "tree" ? (
-                    <ul
-                      style={{
-                        listStyle: "none",
-                        margin: 0,
-                        padding: 0,
-                        display: "grid",
-                        gap: "0.35rem",
-                      }}
-                    >
+                    <ul className="cs-file-tree-list">
                       {sourceData.entries.map((entry) => (
                         <li key={entry.path}>
                           <button
                             type="button"
-                            className="cs-button cs-mono"
+                            className="cs-file-entry cs-mono"
+                            aria-label={entry.type === "dir" ? `${entry.name}/` : entry.name}
                             onClick={() =>
                               void loadSource(selectedRepo, selectedBranch, entry.path)
                             }
                           >
-                            {entry.type === "dir" ? `${entry.name}/` : entry.name}
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                              {entry.type === "dir" ? (
+                                <Folder size={13} aria-hidden="true" />
+                              ) : (
+                                <FileText size={13} aria-hidden="true" />
+                              )}
+                              <span>{entry.type === "dir" ? `${entry.name}/` : entry.name}</span>
+                            </span>
+                            {typeof entry.size === "number" && entry.type !== "dir" ? (
+                              <span className="cs-help">{entry.size} B</span>
+                            ) : null}
                           </button>
                         </li>
                       ))}
                     </ul>
                   ) : (
-                    <div className="cs-stack">
-                      {sourceData.truncated ? (
-                        <div className="cs-help">
-                          Preview truncated at maximum preview size ({sourceData.size} bytes total).
-                        </div>
+                    <div className="cs-repo-workspace-grid">
+                      {treeSnapshot && treeSnapshot.kind === "tree" ? (
+                        <ul className="cs-file-tree-list">
+                          {treeSnapshot.entries.map((entry) => {
+                            const isSelectedFile = sourceData.path === entry.path;
+                            return (
+                              <li key={entry.path}>
+                                <button
+                                  type="button"
+                                  className={`cs-file-entry cs-mono${
+                                    isSelectedFile ? " cs-file-entry--active" : ""
+                                  }`}
+                                  aria-pressed={isSelectedFile}
+                                  onClick={() =>
+                                    void loadSource(selectedRepo, selectedBranch, entry.path)
+                                  }
+                                >
+                                  <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                                    {entry.type === "dir" ? (
+                                      <Folder size={13} aria-hidden="true" />
+                                    ) : (
+                                      <FileText size={13} aria-hidden="true" />
+                                    )}
+                                    <span>{entry.type === "dir" ? `${entry.name}/` : entry.name}</span>
+                                  </span>
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
                       ) : null}
-                      <pre className="cs-log-viewer">{sourceData.content ?? ""}</pre>
+                      <CodePreviewPanel
+                        filePath={sourceData.path}
+                        content={sourceData.content ?? ""}
+                        sizeBytes={sourceData.size}
+                        truncated={sourceData.truncated}
+                      />
                     </div>
                   )}
                 </div>

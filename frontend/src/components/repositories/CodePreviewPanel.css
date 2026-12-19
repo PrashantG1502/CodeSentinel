@@ -1,0 +1,32 @@
+.cs-code-preview {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-code);
+  color: var(--fg-code);
+  overflow-x: auto;
+  max-height: 440px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+}
+
+.cs-code-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.cs-code-table td {
+  padding: 1px 10px;
+  border-bottom: none;
+  vertical-align: top;
+  white-space: pre;
+}
+
+.cs-code-ln {
+  width: 1%;
+  min-width: 38px;
+  text-align: right;
+  user-select: none;
+  opacity: 0.55;
+  border-right: 1px solid var(--sidebar-border);
+}
